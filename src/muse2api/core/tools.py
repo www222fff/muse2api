@@ -39,6 +39,17 @@ _TOOL_ALIASES = {
 _XML_OPEN = "<tool_call>"
 _XML_CLOSE = "</tool_call>"
 _FENCE = "```"
+# muse.ai draws a code block's language as a separate header label, so the
+# page text reads "json\n\n```\n{...}\n```" -- the label is not part of the reply.
+_LANGUAGE_LABELS = ("json",)
+
+
+def _drop_language_label(segment: str) -> str:
+    """Strip a lone language-label line that ends the text before a block."""
+    head, _, last = segment.rstrip().rpartition("\n")
+    if last.strip().lower() in _LANGUAGE_LABELS:
+        return head
+    return segment
 
 def _format_tool_lines(tool: dict[str, Any]) -> list[str]:
     """Render the prompt lines for a single tool definition."""
@@ -286,7 +297,7 @@ def _extract_blocks(
         payload = _safe_json_loads(content_at(text, start, end))
         if payload is not None:
             calls.extend(_calls_from_payload(payload, available_tools))
-        remaining_parts.append(text[prev:start])
+        remaining_parts.append(_drop_language_label(text[prev:start]))
         prev = end
     remaining_parts.append(text[prev:])
     if not calls:

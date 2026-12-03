@@ -206,6 +206,21 @@ def test_flatten_messages_with_tools():
     assert "On branch main" in flat.text
 
 
+def test_extract_tool_calls_drops_page_language_label():
+    """The muse.ai page renders the fence language as a header label line."""
+    text = 'json\n\n```\n{"tool_calls": [{"name": "terminal", "arguments": {"command": "ls"}}]}\n```'
+    calls, remaining = extract_tool_calls(text, ["terminal"])
+    assert calls is not None and calls[0]["function"]["name"] == "terminal"
+    assert remaining is None
+
+
+def test_extract_tool_calls_keeps_real_text_before_block():
+    text = 'Checking now.\njson\n```\n{"name": "terminal", "arguments": {"command": "ls"}}\n```'
+    calls, remaining = extract_tool_calls(text, ["terminal"])
+    assert calls is not None
+    assert remaining == "Checking now."
+
+
 _TERMINAL = [{"type": "function", "function": {"name": "terminal", "description": "Run shell command"}}]
 
 
