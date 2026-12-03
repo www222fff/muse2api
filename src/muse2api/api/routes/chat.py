@@ -46,7 +46,10 @@ async def _build_chat_request(request: Request, body: ChatCompletionRequest,
         images=images,
         timeout=svc.settings.chat_timeout,
         first_token_timeout=svc.settings.first_token_timeout,
-        conversation_hint=conversation_key(request, body.user),
+        # Requests with tools are never continued on an existing thread: a
+        # follow-up sends only the new user text, which would drop both the
+        # agent-step framing and any function output in between.
+        conversation_hint=None if body.tools else conversation_key(request, body.user),
         turns=message_turns([m.model_dump() for m in body.messages]),
         cancel=cancel,
     )

@@ -1,12 +1,18 @@
 from __future__ import annotations
 
 import json
+from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
 
 from muse2api.core.prompt import flatten_messages
-from muse2api.core.tools import extract_tool_calls, format_tools_prompt
+from muse2api.core.tools import (
+    AGENT_STEP_INSTRUCTIONS,
+    AGENT_STEP_PREAMBLE,
+    extract_tool_calls,
+    format_tools_prompt,
+)
 
 
 def test_format_tools_prompt():
@@ -30,7 +36,7 @@ def test_format_tools_prompt():
     assert "terminal" in prompt
     assert "Execute a shell command" in prompt
     assert "command (string (required))" in prompt
-    assert "<tool_call>" in prompt
+    assert prompt.startswith("[Functions the program can run]")
 
 
 def test_extract_tool_calls_xml():
@@ -193,11 +199,78 @@ def test_flatten_messages_with_tools():
         },
     ]
     flat = flatten_messages(messages, tools=tools)
-    assert "Available Tools" in flat.text
+    assert "[Functions the program can run]" in flat.text
     assert "<tool_call>" in flat.text
     assert "git status" in flat.text
     assert "[Tool Output (terminal)]" in flat.text
     assert "On branch main" in flat.text
+
+
+_TERMINAL = [{"type": "function", "function": {"name": "terminal", "description": "Run shell command"}}]
+
+
+def test_tools_prompt_is_framed_in_third_person():
+    """muse.ai's own persona rejects "You are X with tools"; the client's system
+    prompt must be quoted as the agent's instructions, not addressed to muse."""
+    flat = flatten_messages([
+        {"role": "system", "content": "You are Nova, an operations assistant."},
+        {"role": "user", "content": "Run hostname on the server."},
+    ], tools=_TERMINAL)
+    text = flat.text
+    assert text.startswith(AGENT_STEP_PREAMBLE)
+    assert "<system_instructions>" not in text
+    assert "[Agent instructions]\nYou are Nova, an operations assistant." in text
+    assert "[User]\nRun hostname on the server." in text
+    order = [text.index(s) for s in (
+        "[Agent instructions]", "[Functions the program can run]",
+        "[Conversation the program is handling]", "[Next step]")]
+    assert order == sorted(order)
+
+
+def test_tools_prompt_repeats_rule_after_conversation():
+    flat = flatten_messages([{"role": "user", "content": "x" * 5000}], tools=_TERMINAL)
+    tail = flat.text[flat.text.index("x" * 5000) + 5000:]
+    assert tail.strip().startswith("[Next step]")
+    assert '{"tool_calls": [' in tail
+    assert flat.text.endswith(AGENT_STEP_INSTRUCTIONS)
+
+
+def test_tools_prompt_labels_agent_turns():
+    flat = flatten_messages([
+        {"role": "user", "content": "hi"},
+        {"role": "assistant", "content": "hello"},
+        {"role": "user", "content": "again"},
+    ], tools=_TERMINAL)
+    assert "[Agent]\nhello" in flat.text
+    assert "[Assistant]" not in flat.text
+
+
+def test_prompt_without_tools_is_unchanged():
+    flat = flatten_messages([
+        {"role": "system", "content": "be brief"},
+        {"role": "user", "content": "hi"},
+    ])
+    assert flat.text == "<system_instructions>\nbe brief\n</system_instructions>\n\nhi"
+    assert AGENT_STEP_PREAMBLE not in flat.text
+
+
+def test_tool_requests_never_continue_a_thread(
+    client: TestClient, auth: dict[str, str], monkeypatch: pytest.MonkeyPatch,
+):
+    """A continued thread gets only the new user text, losing the framing."""
+    seen: list[Any] = []
+
+    async def mock_stream(account, req):
+        seen.append(req)
+        yield "done"
+
+    monkeypatch.setattr(getattr(client.app, "state").services.gateway.driver, "chat_stream", mock_stream)
+    msgs = [{"role": "user", "content": "hi"}]
+    client.post("/v1/chat/completions", headers=auth,
+                json={"messages": msgs, "user": "u1", "tools": _TERMINAL})
+    client.post("/v1/chat/completions", headers=auth, json={"messages": msgs, "user": "u1"})
+    assert seen[0].conversation_hint is None
+    assert seen[1].conversation_hint is not None
 
 
 def test_api_tool_calling_non_stream(client: TestClient, auth: dict[str, str], monkeypatch: pytest.MonkeyPatch):
