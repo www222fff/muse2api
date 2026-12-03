@@ -334,6 +334,42 @@ def _bare_json_calls(
     return calls or None
 
 
+def _leftover_text(before: str, after: str) -> str | None:
+    """Text around an extracted call, minus the inline-code backticks and a
+    language label (```json``` or `json) wrapped around it."""
+    before = before.rstrip().rstrip("`").rstrip()
+    for label in _LANGUAGE_LABELS:
+        cut = len(before) - len(label)
+        if before.lower().endswith(label) and (cut == 0 or before[cut - 1] in " \t\n`"):
+            before = before[:cut].rstrip().rstrip("`").rstrip()
+    after = after.lstrip().lstrip("`").strip()
+    return "\n".join(p for p in (before, after) if p) or None
+
+
+def _embedded_tool_calls(
+    text: str, available_tools: list[str] | None,
+) -> tuple[list[dict[str, Any]], str | None] | None:
+    """A ``{"tool_calls": ...}`` object that is not in a fenced block.
+
+    A model that writes the fence on one line (```json {...}```) gets it
+    rendered by muse.ai as inline code, so the page text reads
+    ```json {...}``` with single backticks and no block to find. Parse the
+    outermost ``{...}`` instead, but only when the reply names ``tool_calls``,
+    so prose that merely contains braces stays text."""
+    if '"tool_calls"' not in text:
+        return None
+    start, end = text.find("{"), text.rfind("}")
+    if start < 0 or end < start:
+        return None
+    payload = _safe_json_loads(text[start:end + 1])
+    if not isinstance(payload, dict) or "tool_calls" not in payload:
+        return None
+    calls = _calls_from_payload(payload, available_tools)
+    if not calls:
+        return None
+    return calls, _leftover_text(text[:start], text[end + 1:])
+
+
 def extract_tool_calls(
     text: str,
     available_tools: list[str] | None = None,
@@ -350,5 +386,9 @@ def extract_tool_calls(
     calls = _bare_json_calls(text, available_tools)
     if calls:
         return calls, None
+
+    embedded = _embedded_tool_calls(text, available_tools)
+    if embedded is not None:
+        return embedded
 
     return None, text

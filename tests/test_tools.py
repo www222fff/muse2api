@@ -214,6 +214,37 @@ def test_extract_tool_calls_drops_page_language_label():
     assert remaining is None
 
 
+_INLINE_CALL = (
+    '{"tool_calls": [{"name": "terminal", "arguments": {"command": '
+    '"sleep 60; ssh 192.0.2.10 \\"docker exec db psql -c \'SELECT 1;\'\\"", "timeout": 120}}]}'
+)
+
+
+@pytest.mark.parametrize("text", [
+    f"`json {_INLINE_CALL}`",          # one-line ```json {...}``` rendered as inline code
+    f"```json {_INLINE_CALL}```",
+    f"json {_INLINE_CALL}",
+])
+def test_extract_tool_calls_inline_code_fence(text: str):
+    calls, remaining = extract_tool_calls(text, ["terminal"])
+    assert calls is not None and len(calls) == 1
+    args = json.loads(calls[0]["function"]["arguments"])
+    assert args["command"].startswith("sleep 60; ssh 192.0.2.10")
+    assert args["timeout"] == 120
+    assert remaining is None
+
+
+def test_extract_tool_calls_inline_keeps_surrounding_text():
+    calls, remaining = extract_tool_calls(f"Waiting for the worker. `json {_INLINE_CALL}`", ["terminal"])
+    assert calls is not None
+    assert remaining == "Waiting for the worker."
+
+
+def test_braces_in_prose_without_tool_calls_stay_text():
+    text = 'The config looks like {"a": 1} and nothing else.'
+    assert extract_tool_calls(text, ["terminal"]) == (None, text)
+
+
 def test_extract_tool_calls_keeps_real_text_before_block():
     text = 'Checking now.\njson\n```\n{"name": "terminal", "arguments": {"command": "ls"}}\n```'
     calls, remaining = extract_tool_calls(text, ["terminal"])
