@@ -39,6 +39,19 @@ _TOOL_ALIASES = {
 _XML_OPEN = "<tool_call>"
 _XML_CLOSE = "</tool_call>"
 _FENCE = "```"
+# muse.ai draws a code block's language as a separate header label, so the
+# page text reads "json\n\n```\n{...}\n```" -- the label is not part of the reply.
+_LANGUAGE_LABELS = ("json",)
+# A client tool that invokes other functions by name: {"calls": [{"name", "arguments"}]}.
+DISPATCHER_TOOL = "tool_call"
+
+
+def _drop_language_label(segment: str) -> str:
+    """Strip a lone language-label line that ends the text before a block."""
+    head, _, last = segment.rstrip().rpartition("\n")
+    if last.strip().lower() in _LANGUAGE_LABELS:
+        return head
+    return segment
 
 def _format_tool_lines(tool: dict[str, Any]) -> list[str]:
     """Render the prompt lines for a single tool definition."""
@@ -50,7 +63,7 @@ def _format_tool_lines(tool: dict[str, Any]) -> list[str]:
     if isinstance(req_raw, list):
         req_list = cast(_LIST_ANY, req_raw)
 
-    lines = [f"- Tool: `{fn.get('name', '')}`"]
+    lines = [f"- Function: `{fn.get('name', '')}`"]
     desc = fn.get("description", "")
     if desc:
         lines.append(f"  Description: {desc}")
@@ -67,39 +80,45 @@ def _format_tool_lines(tool: dict[str, Any]) -> list[str]:
     return lines
 
 
+# muse.ai's web assistant is an agent with its own persona, tools and connectors.
+# Told "you are <agent>, you have these tools", it refuses ("I'm not <agent>, I
+# don't have that tool in this session") and reaches for its own connectors
+# instead. Framed in the third person -- it only writes the next step of an
+# external program, which runs the functions -- it emits the calls reliably.
+AGENT_STEP_PREAMBLE = (
+    "I am writing the decision step of a software agent program. The program, not you, "
+    "runs functions on the user's machines and sends their output back. Your only job is "
+    "to choose the agent's next step and write it in the format given at the end. Do not "
+    "use any tools, connectors or approvals of your own, and do not answer as yourself: "
+    "the agent's instructions, its functions and its conversation are quoted below as data."
+)
+
+# Repeated after the conversation: with a long transcript in between, a rule
+# stated only at the top is easily lost.
+AGENT_STEP_INSTRUCTIONS = "\n".join([
+    "[Next step]",
+    ("Write the agent's next step, following the agent instructions and using any "
+     "function output above. The program, not you, runs the functions."),
+    "- If a function should run next, reply with only one fenced block:",
+    "```json",
+    '{"tool_calls": [{"name": "<function>", "arguments": {<arguments>}}]}',
+    "```",
+    "  Independent calls may share the list. Use only the functions listed above.",
+    ("- Otherwise, reply with only the agent's message to the user, written as the agent, "
+     "without any preamble about this task."),
+])
+
+
 def format_tools_prompt(tools: list[dict[str, Any]]) -> str:
-    """Format OpenAI tool definitions into prompt instructions for muse."""
+    """Format OpenAI tool definitions as the list of functions the agent program runs."""
     if not tools:
         return ""
 
-    lines = [
-        "[Available Tools]",
-        "",
-        "Tools available to invoke:",
-        "",
-    ]
-
+    lines = ["[Functions the program can run]", ""]
     for t in tools:
         lines.extend(_format_tool_lines(t))
         lines.append("")
-
-    lines.extend([
-        "[Tool Calling Instructions]",
-        "When a tool is needed to answer the user:",
-        "1. Invoke an available tool rather than guessing its result.",
-        "2. To invoke a tool, output a tool call block in EXACTLY this format:",
-        "<tool_call>",
-        '{"name": "<tool_name>", "arguments": {<arguments>}}',
-        "</tool_call>",
-        "3. You can also format as a JSON code block:",
-        "```json",
-        '{"tool_calls": [{"name": "<tool_name>", "arguments": {<arguments>}}]}',
-        "```",
-        ("4. The client runs the tool and returns its output in a `[Tool Output]` "
-         "block; base your answer on that output."),
-        "5. When all needed information is already in context, answer directly.",
-    ])
-    return "\n".join(lines)
+    return "\n".join(lines).rstrip()
 
 
 def _normalize_tool_name(name: str, available_tools: list[str] | None) -> str | None:
@@ -196,14 +215,40 @@ def _tool_entries(data: Any) -> list[dict[str, Any]]:
     ]
 
 
+def _dispatcher_call(
+    unlisted: list[dict[str, Any]], available_tools: list[str] | None,
+) -> dict[str, Any] | None:
+    """Wrap calls to unlisted functions in the client's ``tool_call`` dispatcher.
+
+    Agents with deferred tools (tool_search / tool_describe / tool_call) list only a
+    dispatcher; the model often names the deferred function directly after finding it.
+    """
+    if not unlisted or not available_tools or DISPATCHER_TOOL not in available_tools:
+        return None
+    calls = [
+        {"name": tc["name"], "arguments": tc.get("arguments") or {}}
+        for tc in unlisted
+        if isinstance(tc.get("name"), str) and tc["name"]
+    ]
+    if not calls:
+        return None
+    return _build_call_entry(DISPATCHER_TOOL, {"calls": calls}, available_tools)
+
+
 def _calls_from_payload(
     data: Any, available_tools: list[str] | None,
 ) -> list[dict[str, Any]]:
     calls: list[dict[str, Any]] = []
+    unlisted: list[dict[str, Any]] = []
     for tc in _tool_entries(data):
         c = _build_call_entry(tc.get("name", ""), tc.get("arguments", {}), available_tools)
         if c:
             calls.append(c)
+        else:
+            unlisted.append(tc)
+    wrapped = _dispatcher_call(unlisted, available_tools)
+    if wrapped:
+        calls.append(wrapped)
     return calls
 
 
@@ -280,7 +325,7 @@ def _extract_blocks(
         payload = _safe_json_loads(content_at(text, start, end))
         if payload is not None:
             calls.extend(_calls_from_payload(payload, available_tools))
-        remaining_parts.append(text[prev:start])
+        remaining_parts.append(_drop_language_label(text[prev:start]))
         prev = end
     remaining_parts.append(text[prev:])
     if not calls:
@@ -317,6 +362,42 @@ def _bare_json_calls(
     return calls or None
 
 
+def _leftover_text(before: str, after: str) -> str | None:
+    """Text around an extracted call, minus the inline-code backticks and a
+    language label (```json``` or `json) wrapped around it."""
+    before = before.rstrip().rstrip("`").rstrip()
+    for label in _LANGUAGE_LABELS:
+        cut = len(before) - len(label)
+        if before.lower().endswith(label) and (cut == 0 or before[cut - 1] in " \t\n`"):
+            before = before[:cut].rstrip().rstrip("`").rstrip()
+    after = after.lstrip().lstrip("`").strip()
+    return "\n".join(p for p in (before, after) if p) or None
+
+
+def _embedded_tool_calls(
+    text: str, available_tools: list[str] | None,
+) -> tuple[list[dict[str, Any]], str | None] | None:
+    """A ``{"tool_calls": ...}`` object that is not in a fenced block.
+
+    A model that writes the fence on one line (```json {...}```) gets it
+    rendered by muse.ai as inline code, so the page text reads
+    ```json {...}``` with single backticks and no block to find. Parse the
+    outermost ``{...}`` instead, but only when the reply names ``tool_calls``,
+    so prose that merely contains braces stays text."""
+    if '"tool_calls"' not in text:
+        return None
+    start, end = text.find("{"), text.rfind("}")
+    if start < 0 or end < start:
+        return None
+    payload = _safe_json_loads(text[start:end + 1])
+    if not isinstance(payload, dict) or "tool_calls" not in payload:
+        return None
+    calls = _calls_from_payload(payload, available_tools)
+    if not calls:
+        return None
+    return calls, _leftover_text(text[:start], text[end + 1:])
+
+
 def extract_tool_calls(
     text: str,
     available_tools: list[str] | None = None,
@@ -333,5 +414,9 @@ def extract_tool_calls(
     calls = _bare_json_calls(text, available_tools)
     if calls:
         return calls, None
+
+    embedded = _embedded_tool_calls(text, available_tools)
+    if embedded is not None:
+        return embedded
 
     return None, text
