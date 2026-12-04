@@ -42,6 +42,8 @@ _FENCE = "```"
 # muse.ai draws a code block's language as a separate header label, so the
 # page text reads "json\n\n```\n{...}\n```" -- the label is not part of the reply.
 _LANGUAGE_LABELS = ("json",)
+# A client tool that invokes other functions by name: {"calls": [{"name", "arguments"}]}.
+DISPATCHER_TOOL = "tool_call"
 
 
 def _drop_language_label(segment: str) -> str:
@@ -213,14 +215,40 @@ def _tool_entries(data: Any) -> list[dict[str, Any]]:
     ]
 
 
+def _dispatcher_call(
+    unlisted: list[dict[str, Any]], available_tools: list[str] | None,
+) -> dict[str, Any] | None:
+    """Wrap calls to unlisted functions in the client's ``tool_call`` dispatcher.
+
+    Agents with deferred tools (tool_search / tool_describe / tool_call) list only a
+    dispatcher; the model often names the deferred function directly after finding it.
+    """
+    if not unlisted or not available_tools or DISPATCHER_TOOL not in available_tools:
+        return None
+    calls = [
+        {"name": tc["name"], "arguments": tc.get("arguments") or {}}
+        for tc in unlisted
+        if isinstance(tc.get("name"), str) and tc["name"]
+    ]
+    if not calls:
+        return None
+    return _build_call_entry(DISPATCHER_TOOL, {"calls": calls}, available_tools)
+
+
 def _calls_from_payload(
     data: Any, available_tools: list[str] | None,
 ) -> list[dict[str, Any]]:
     calls: list[dict[str, Any]] = []
+    unlisted: list[dict[str, Any]] = []
     for tc in _tool_entries(data):
         c = _build_call_entry(tc.get("name", ""), tc.get("arguments", {}), available_tools)
         if c:
             calls.append(c)
+        else:
+            unlisted.append(tc)
+    wrapped = _dispatcher_call(unlisted, available_tools)
+    if wrapped:
+        calls.append(wrapped)
     return calls
 
 

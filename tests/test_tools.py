@@ -349,3 +349,35 @@ def test_api_tool_calling_stream(client: TestClient, auth: dict[str, str], monke
     chunks = [json.loads(x) for x in lines[:-1]]
     assert any(c["choices"] and c["choices"][0]["finish_reason"] == "tool_calls" for c in chunks)
     assert any(c["choices"] and "tool_calls" in c["choices"][0]["delta"] for c in chunks)
+
+
+DISPATCH_TOOLS = ["terminal", "tool_search", "tool_describe", "tool_call"]
+
+
+def test_unlisted_function_goes_through_dispatcher():
+    text = 'json\n\n```\n{"tool_calls": [{"name": "cronjob_manage", "arguments": {"action": "list"}}]}\n```'
+    calls, remaining = extract_tool_calls(text, DISPATCH_TOOLS)
+    assert remaining is None
+    assert calls is not None and len(calls) == 1
+    assert calls[0]["function"]["name"] == "tool_call"
+    assert json.loads(calls[0]["function"]["arguments"]) == {
+        "calls": [{"name": "cronjob_manage", "arguments": {"action": "list"}}],
+    }
+
+
+def test_listed_and_unlisted_functions_mixed():
+    text = '```json\n{"tool_calls": [{"name": "terminal", "arguments": {"command": "ls"}}, ' \
+           '{"name": "cronjob_manage", "arguments": {}}, {"name": "todo", "arguments": {"a": 1}}]}\n```'
+    calls, _ = extract_tool_calls(text, DISPATCH_TOOLS)
+    assert calls is not None
+    assert [c["function"]["name"] for c in calls] == ["terminal", "tool_call"]
+    assert [c["name"] for c in json.loads(calls[1]["function"]["arguments"])["calls"]] == [
+        "cronjob_manage", "todo",
+    ]
+
+
+def test_unlisted_function_without_dispatcher_stays_text():
+    text = '```json\n{"tool_calls": [{"name": "cronjob_manage", "arguments": {}}]}\n```'
+    calls, remaining = extract_tool_calls(text, ["terminal"])
+    assert calls is None
+    assert remaining == text
