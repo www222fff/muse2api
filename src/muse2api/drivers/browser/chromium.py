@@ -38,6 +38,16 @@ def find_chromium(configured: str = "") -> str:
     raise FileNotFoundError(message)
 
 
+def host_resolver_rules(hosts: tuple[str, ...]) -> str:
+    """``--host-resolver-rules`` value that makes ``hosts`` and their subdomains unresolvable."""
+    return ", ".join(rule for h in hosts for rule in (f"MAP {h} ~NOTFOUND", f"MAP *.{h} ~NOTFOUND"))
+
+
+def blocked_url_patterns(hosts: tuple[str, ...]) -> list[str]:
+    """``Network.setBlockedURLs`` patterns for ``hosts`` and their subdomains."""
+    return [p for h in hosts for p in (f"*://{h}/*", f"*://*.{h}/*")]
+
+
 @dataclass(frozen=True)
 class ProcessInfo:
     pid: int
@@ -278,8 +288,11 @@ def _manual_holder_steps(profile_dir: Path, platform: str | None = None) -> str:
 
 class ChromiumProcess:
     def __init__(self, executable: str, port: int, profile_dir: Path, *,
-                 headless: bool = True, proxy: str = "", data_dir: Path | None = None):
+                 headless: bool = True, proxy: str = "", data_dir: Path | None = None,
+                 block_hosts: tuple[str, ...] = (), site_isolation: bool = True):
         self.executable = executable
+        self.block_hosts = block_hosts
+        self.site_isolation = site_isolation
         self.port = port
         self.profile_dir = profile_dir
         self.headless = headless
@@ -321,6 +334,14 @@ class ChromiumProcess:
         ]
         if self.proxy:
             args.insert(1, f"--proxy-server={self.proxy}")
+        if self.block_hosts:
+            # Resolve blocked hosts (and their subdomains) to nothing, for every frame
+            # and worker. Chromium skips these rules for requests sent through a proxy,
+            # so tabs also block the same hosts with Network.setBlockedURLs.
+            args.insert(1, f"--host-resolver-rules={host_resolver_rules(self.block_hosts)}")
+        if not self.site_isolation:
+            args[1:1] = ["--disable-site-isolation-trials",
+                         "--disable-features=IsolateOrigins,site-per-process"]
         if self.headless:
             args[1:1] = ["--headless=new", "--disable-gpu"]
         if hasattr(os, "geteuid") and os.geteuid() == 0:

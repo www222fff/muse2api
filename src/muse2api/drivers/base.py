@@ -111,6 +111,9 @@ class MuseDriver(ABC):
     def prewarm(self, account: Account) -> None:  # noqa: B027
         """Start getting ``account`` ready for its first request in the background."""
 
+    async def release_account(self, account_id: str) -> None:  # noqa: B027
+        """Free everything held for ``account_id`` (removed, disabled or given new cookies)."""
+
     async def health(self) -> dict[str, Any]:
         return {"driver": self.name, "ok": True}
 
