@@ -52,7 +52,7 @@ from ..base import (
 )
 from . import dom, html_markdown
 from .cdp import CDPError, CDPSession
-from .chromium import ChromiumProcess, find_chromium
+from .chromium import ChromiumProcess, blocked_url_patterns, find_chromium
 from .html_markdown import html_to_markdown
 
 log = logging.getLogger(__name__)
@@ -225,6 +225,8 @@ class BrowserDriver(MuseDriver):
             exe, self.settings.cdp_port, self.settings.profile_dir,
             headless=self.settings.headless, proxy=self.settings.browser_proxy,
             data_dir=self.settings.data_dir,
+            block_hosts=self.settings.block_hosts,
+            site_isolation=self.settings.browser_site_isolation,
         )
         ws_url = await self._chromium.start()
         self._browser = await CDPSession.connect(ws_url)
@@ -386,6 +388,11 @@ class BrowserDriver(MuseDriver):
         )
         for domain in ("Page", "Runtime", "Network"):
             await session.send(f"{domain}.enable")
+        if hosts := self.settings.block_hosts:
+            # Backs up --host-resolver-rules, which a browser proxy bypasses.
+            with contextlib.suppress(CDPError, TimeoutError):
+                await session.send("Network.setBlockedURLs",
+                                   {"urls": blocked_url_patterns(hosts)})
         await session.send("Emulation.setFocusEmulationEnabled", {"enabled": True})
         await session.send("Page.setWebLifecycleState", {"state": "active"})
         await self._set_cookies(session, account)
@@ -1297,6 +1304,32 @@ class BrowserDriver(MuseDriver):
             if not tab.busy:
                 idle.append(tab)
         return idle
+
+    async def release_account(self, account_id: str) -> None:
+        """Close every tab of ``account_id`` and stop warming it.
+
+        Called when the account is removed, disabled or given new cookies. Idle tabs
+        close now; a tab serving a request is marked stale and closes at check-in. The
+        last tab to close disposes of the account's browser context."""
+        task = self._warming.pop(account_id, None)
+        if task and not task.done():
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await task
+        self._quota_cache.pop(account_id, None)
+        self._quota_locks.pop(account_id, None)
+        async with self._tab_cond:
+            tabs = list(self._tabs.get(account_id, []))
+            idle: list[Tab] = []
+            for tab in tabs:
+                tab.stale = True
+                if not tab.busy:
+                    idle.append(tab)
+        for tab in idle:
+            await self._close_tab(tab)
+        if tabs:
+            log.info("released account %s: closed %d idle tab(s), %d closing after use",
+                     account_id, len(idle), len(tabs) - len(idle))
 
     async def renew_session(self, account: Account) -> SessionInfo:
         info = await muse.renew_session(account.cookies)
