@@ -90,7 +90,7 @@ jobs:
             --mount type=volume,source=muse2api-previous-data,target=/app/data \
             --env MUSE2API_DRIVER=mock --env MUSE2API_API_KEY=ci-test-api \
             --env MUSE2API_ADMIN_KEY=ci-test-admin muse2api:previous
-          curl --fail --retry 20 --retry-connrefused --retry-delay 1 http://127.0.0.1:18610/healthz
+          curl --fail --max-time 5 --retry 20 --retry-all-errors --retry-delay 1 http://127.0.0.1:18610/healthz
           admin_header='Authorization: Bearer ci-test-admin'
           curl --fail -H "$admin_header" -H 'Content-Type: application/json' \
             -d '{"label":"rollback-fixture","cookies":{"hatch_sess":"fixture","hatch_native_auth_device":"fixture"}}' \
@@ -105,7 +105,7 @@ jobs:
             --mount type=volume,source=muse2api-ci-data,target=/app/data \
             --env MUSE2API_DRIVER=mock --env MUSE2API_API_KEY=ci-test-api \
             --env MUSE2API_ADMIN_KEY=ci-test-admin muse2api:ci
-          curl --fail --retry 20 --retry-connrefused --retry-delay 1 http://127.0.0.1:18610/healthz
+          curl --fail --max-time 5 --retry 20 --retry-all-errors --retry-delay 1 http://127.0.0.1:18610/healthz
           python3 - <<'PY'
           import json
           from urllib.error import HTTPError
@@ -151,7 +151,7 @@ jobs:
             --mount type=volume,source=muse2api-previous-data,target=/app/data \
             --env MUSE2API_DRIVER=mock --env MUSE2API_API_KEY=ci-test-api \
             --env MUSE2API_ADMIN_KEY=ci-test-admin muse2api:previous
-          curl --fail --retry 20 --retry-connrefused --retry-delay 1 http://127.0.0.1:18610/healthz
+          curl --fail --max-time 5 --retry 20 --retry-all-errors --retry-delay 1 http://127.0.0.1:18610/healthz
           admin_header='Authorization: Bearer ci-test-admin'
           curl --fail -H "$admin_header" http://127.0.0.1:18610/admin/accounts |
             jq -e '[.data[].label] == ["rollback-fixture"]'

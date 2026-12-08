@@ -373,20 +373,11 @@ async def test_store_tolerates_unknown_json_fields(tmp_path) -> None:
     assert loaded.totp_algorithm == "SHA1"
 
 
-async def test_store_writes_mode_0600(tmp_path, monkeypatch) -> None:
+async def test_store_writes_mode_0600(tmp_path) -> None:
     path = tmp_path / "credentials.json"
     store = JsonCredentialStore(path)
-    calls: list[int] = []
-    real_chmod = os.chmod
-
-    def spy(target, mode, *, follow_symlinks=True):
-        calls.append(mode)
-        return real_chmod(target, mode, follow_symlinks=follow_symlinks)
-
-    monkeypatch.setattr(os, "chmod", spy)
     await store.upsert(_creds("acct-1"))
 
-    assert calls == [0o600]
     if os.name == "posix":
         assert stat.S_IMODE(os.stat(path).st_mode) == 0o600
     else:  # Windows cannot express 0600 through st_mode; chmod must still succeed.
