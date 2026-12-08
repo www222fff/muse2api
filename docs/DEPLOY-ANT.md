@@ -46,9 +46,10 @@ mkdir -p /opt/ant-browser/opt/ant-browser/chrome/fpchromium-150
 在 Ant 实际加载的 `config.yaml` 中启用鉴权，使用服务账号可读取的权限保存密钥。
 
 ```yaml
-auth:
-  enabled: true
-  apiKey: "REPLACE_WITH_LONG_RANDOM_KEY"   # 实测 header: X-Ant-Api-Key
+launch_server:
+  auth:
+    enabled: true
+    api_key: "REPLACE_WITH_LONG_RANDOM_KEY"
 ```
 
 为 Ant 准备专用非 root 用户 `ant-browser`，授予它浏览器程序的执行权限和其 profile 数据目录的写权限。以下 systemd 单元由 `xvfb-run` 管理显示服务的生命周期。

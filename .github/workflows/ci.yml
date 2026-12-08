@@ -58,6 +58,55 @@ jobs:
           path: dist/
           if-no-files-found: error
 
+  ant-browser:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -e '.[dev]'
+      - name: Start disposable Ant Browser and exercise two profiles
+        run: |
+          ant_dir="$RUNNER_TEMP/ant-1.9.7"
+          mkdir "$ant_dir"
+          curl --fail --location --retry 3 --silent --show-error \
+            https://github.com/black-ant/Ant-Browser/releases/download/v1.9.7/ant-browser_1.9.7_amd64.deb \
+            --output "$ant_dir/ant.deb"
+          ( cd "$ant_dir"; echo '8340be2f5776f6bcf74c5ea2157fd62d80a8aa3b389bdc86b175ec179d7bcf07  ant.deb' | sha256sum --check )
+          dpkg-deb --extract "$ant_dir/ant.deb" "$ant_dir"
+          sudo apt-get update -qq
+          sudo apt-get install --yes --no-install-recommends libwebkit2gtk-4.1-0 xvfb xauth
+          app="$ant_dir/opt/ant-browser"
+          chrome="$(command -v google-chrome)"
+          ant_key="$(openssl rand -hex 24)"
+          cat > "$app/config.yaml" <<EOF
+          browser:
+            cores:
+              - core_id: smoke-chrome
+                core_name: CI Chrome
+                core_path: "$chrome"
+                is_default: true
+            default_start_urls: ["about:blank"]
+          launch_server:
+            port: 19876
+            auth:
+              enabled: true
+              api_key: "$ant_key"
+          update:
+            auto_check: false
+          EOF
+          chmod 600 "$app/config.yaml"
+          xvfb-run -a "$app/ant-chrome" > "$ant_dir/ant.log" 2>&1 &
+          ant_pid=$!
+          trap 'kill "$ant_pid" 2>/dev/null || true' EXIT
+          MUSE2API_TEST_ANT_URL=http://127.0.0.1:19876 \
+            MUSE2API_TEST_ANT_KEY="$ant_key" MUSE2API_TEST_ANT_CORE=smoke-chrome \
+            pytest -q tests/test_ant_live.py
+      - if: failure()
+        run: tail -n 90 "$RUNNER_TEMP/ant-1.9.7/ant.log" || true
+
   container:
     runs-on: ubuntu-latest
     steps:
