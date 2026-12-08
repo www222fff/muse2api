@@ -1,0 +1,14 @@
+**
+!Dockerfile
+!README.md
+!pyproject.toml
+!src/
+!src/**
+
+**/__pycache__/
+**/*.py[cod]
+**/.env
+**/.env.*
+**/data/
+**/*.log
+**/HANDOFF*

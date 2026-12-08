@@ -38,11 +38,6 @@ def _identify(request: Request, key_id: str, key_name: str) -> None:
 
 def require_api_key(request: Request) -> None:
     """Accept the admin key, the legacy single ``api_key``, or any active stored key."""
-    path = request.url.path
-    if path.startswith("/muse-code/"):
-        _identify(request, "muse-cli", "muse-cli")
-        return
-
     svc = get_services(request)
     s = svc.settings
     provided = _bearer(request)
@@ -60,12 +55,6 @@ def require_api_key(request: Request) -> None:
     if key is not None:
         svc.keys.touch(key)
         _identify(request, key.id, key.name)
-        return
-
-    # Accept Meta CLI client tokens (starts with LLM_ or sent by Meta CLI user agent)
-    ua = request.headers.get("user-agent", "")
-    if provided.startswith("LLM_") or "muse-build" in ua:
-        _identify(request, "meta-cli", "meta-cli")
         return
 
     raise Unauthorized(_INVALID_OR_MISSING_API_KEY)

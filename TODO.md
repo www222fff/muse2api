@@ -35,6 +35,13 @@ Priorities: **P0** must be done first · **P1** core feature · **P2** better ex
 | F1 | Stateless-by-default chat: new thread + full history per request | P2 | `drivers/browser/driver.py` | | Done |
 | F2 | Stateful tab reuse as explicit opt-in (non-empty `user` only) | P2 | `drivers/browser/driver.py` | | Done |
 | F3 | Multi-user guidance: raise `account_max_concurrency`, isolate by API key | P3 | `api/deps.py`, docs | | Done |
+| G1 | Per-account proxy pool: config, health checks, 1:1 binding | P1 | `accounts/proxies.py` | | Done |
+| G2 | Force all upstream egress through the account's proxy (fail-closed) | P1 | `drivers/browser/driver.py`, `upstream/muse.py` | | Done |
+| G3 | Ant Browser backend: one fingerprint profile per account | P1 | `drivers/browser/backends/`, `ant_client.py` | | Done (code; server acceptance pending) |
+| G4 | Paste account import: `email----password[----2FA]` | P1 | `imports/`, `api/routes/admin_proxies.py` | | Done (`account_parser.py` + `proxy_parser.py`) |
+| G5 | Interactive login tasks, session verification and screenshots | P1 | `services/login.py`, `api/routes/admin_login.py` | | Local tests pass; real-account acceptance pending |
+| G6 | Dashboard: proxy pool, account drafts, environments and login tasks | P2 | `web/dashboard.html` | | Implemented |
+| G7 | Real-account acceptance + switch port 5004 to the Ant backend | P1 | deployment | | Not started |
 
 ---
 
@@ -206,3 +213,62 @@ anonymous requests used to latch onto each other's threads.
   thread. README "Multi-turn conversations" documents `user` and raising
   `MUSE2API_ACCOUNT_MAX_CONCURRENCY`.
 - Regression tests in `tests/test_browser_tabs.py` and `tests/test_api.py`.
+
+---
+
+## G. Environments, proxies and account login (2026-12)
+
+Goal: every account is one identity — one proxy exit IP, one browser fingerprint, its own
+Ant Browser profile — and can be signed in from the dashboard.
+
+### G1 Per-account proxy pool · P1
+- `accounts/proxies.py`: `ProxyStore` (atomic `data/proxies.json`, 0600) and `ProxyPool`
+  (health checks, exit-IP probe, exclusive binding).
+- A proxy carries `max_accounts` (default 1); `resolve()` raises `ProxyUnavailable` instead
+  of ever falling back to a direct connection.
+- **Done when**: `pytest tests/test_proxy_pool.py` passes and `/admin/proxies` round-trips.
+
+### G2 Forced proxy egress · P1
+- `MuseDriver.egress_proxy()` returns the bound proxy URL, or `None` only when the pool is
+  disabled or the account is explicitly allowed direct egress.
+- `renew_session` and the browser launch both take that proxy; a bound account with an
+  unhealthy proxy fails closed (`proxy_unavailable`).
+- **Done when**: an unhealthy binding returns 503 and never a direct request.
+
+### G3 Ant Browser backend · P1
+- `create_backend(settings)` picks `local` (shared Chromium, per-account context),
+  `local-fp` (one fingerprint-chromium per account) or `ant` (Ant Browser launch API,
+  consumes the same fingerprint args).
+- Each account gets `ant_profile_id` and a stable `fingerprint_seed`.
+- Install and Xvfb recipe: [docs/DEPLOY-ANT.md](docs/DEPLOY-ANT.md).
+
+### G4 Paste account import · P1
+- `POST /admin/import/preview` and `/admin/import/commit` with `kind="account"`.
+- Formats: `email----password`, plus an optional `----<TOTP secret | 6-digit code>`;
+  a live code is used once and never stored (`totp_is_code`).
+- Commit upserts the account (email kept in `meta.email`), stores credentials and can
+  auto-bind free proxies when counts match.
+- **Done when**: `tests/test_admin_account_import.py` passes and the real parser covers the
+  formats users actually paste.
+
+### G5 Login tasks · P1
+- `POST /admin/accounts/drafts` creates a pending account. Bind a checked proxy and
+  start interactive authorization with `POST /admin/accounts/{id}/login`.
+- The account holder completes authorization in Ant. The gateway verifies the resulting
+  session via the bound proxy. The screenshot is available while the task awaits input.
+- Requires `MUSE2API_BROWSER_BACKEND=ant` (answers `login_requires_ant` otherwise).
+
+### G6 Dashboard · P2
+- Proxy pool section (add / edit / delete / bulk check / bind), account rows with proxy,
+  exit IP and login state, and a login-task panel that polls every 3 seconds with a
+  screenshot modal.
+
+### G7 Acceptance · P1
+- Two authorized accounts, two dedicated proxies: log in both from the dashboard, confirm
+  distinct exit IPs and fingerprints, confirm a chat on each, then move port 5004 to
+  `MUSE2API_BROWSER_BACKEND=ant`.
+- Rollback: keep the previous image tag and `data/accounts.json.bak`.
+
+### Known gaps
+- Ant profile deletion leaves `data/<profileId>/` behind (verified in the P0 spike).
+- Real Ant Browser acceptance still needs two controlled profiles and dedicated proxies.

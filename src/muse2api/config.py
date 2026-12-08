@@ -7,7 +7,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 
-from pydantic import Field, field_validator
+from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 DriverName = Literal["mock", "browser", "http"]
@@ -98,6 +98,100 @@ class Settings(BaseSettings):
     # --- keepalive (session renewal) ---
     keepalive_enabled: bool = True
     keepalive_interval: float = 600
+
+    # --- browser backend (one browser process per account, see docs/ARCHITECTURE.md) ---
+    browser_backend: Literal["local", "local-fp", "ant"] = Field(
+        default="local",
+        description="How per-account browsers are started. 'local' keeps the single shared "
+        "Chromium with one browser context per account (legacy); 'local-fp' spawns one "
+        "fingerprint-chromium per account; 'ant' drives a running Ant Browser Launch API.",
+    )
+    ant_api_url: str = Field(
+        default="http://127.0.0.1:19876",
+        description="Ant Browser launch server base URL. It only listens on 127.0.0.1, so "
+        "muse2api must share its network namespace.",
+    )
+    ant_api_key: str = ""
+    ant_api_header: str = "X-Ant-Api-Key"
+    ant_core_id: str = Field(
+        default="", description="Ant browser kernel id used for new profiles, e.g. "
+        "'core-fpchromium-150'. Empty lets Ant pick its default core.",
+    )
+    ant_ready_timeout: float = Field(
+        default=90.0, description="Seconds to wait for /api/health and for a launched "
+        "profile's DevTools endpoint to answer.",
+    )
+    browser_launch_args: str = Field(
+        default="",
+        description="Extra Chromium switches appended to every account's launch, space "
+        "separated. Root Ant/Chromium deployments need '--no-sandbox "
+        "--disable-dev-shm-usage'; leave empty when the browser can sandbox itself.",
+    )
+    fingerprint_os: str = Field(
+        default="linux", description="Value passed to --fingerprint-platform when building "
+        "per-account launch arguments.",
+    )
+    fingerprint_chromium_path: str = Field(
+        default="", description="Binary used by the local-fp backend. Falls back to "
+        "MUSE2API_CHROMIUM_PATH when empty.",
+    )
+
+    # --- proxy pool (1 account -> 1 proxy, never direct) ---
+    proxy_pool_enabled: bool = True
+    proxy_strategy: Literal["priority", "round_robin", "random"] = "priority"
+    proxy_health_interval: float = Field(
+        default=300.0, description="Seconds between background proxy health checks; 0 disables.",
+    )
+    proxy_health_url: str = "http://cp.cloudflare.com/generate_204"
+    proxy_connect_timeout: float = 10.0
+    proxy_timeout: float = 15.0
+    ip_echo_url: str = Field(
+        default="https://api.ipify.org?format=json",
+        description="Endpoint used to learn the exit IP an account's proxy really uses.",
+    )
+    allow_direct_egress: bool = Field(
+        default=False,
+        description="Debug only. When true an account without a usable proxy may talk to "
+        "muse.ai directly, which leaks the host IP and defeats account isolation.",
+    )
+    proxy_require_binding: bool = Field(
+        default=False,
+        description="Strict 1:1 mode. When true an account with no proxy binding is "
+        "refused instead of served from the host IP, even while the pool is still empty. "
+        "Turn it on once every account carries its own proxy.",
+    )
+
+    # --- account login tasks ---
+    login_concurrency: int = Field(default=2, description="Browser logins run at the same time.")
+    login_timeout: float = Field(default=300.0, gt=0, description="Per-login wall clock budget.")
+    import_max_lines: int = Field(default=2000, description="Paste-import size limit.")
+
+    @model_validator(mode="after")
+    def _validate_strict_proxy_settings(self) -> Settings:
+        if self.proxy_require_binding and (
+            not self.proxy_pool_enabled or self.allow_direct_egress
+            or self.driver != "browser" or self.browser_backend == "local"
+        ):
+            raise ValueError("strict proxy binding requires an isolated browser backend, "
+                             "an enabled proxy pool and direct egress disabled")
+        return self
+
+    @property
+    def extra_launch_args(self) -> list[str]:
+        """``browser_launch_args`` split into switches, order preserved."""
+        return [arg for arg in self.browser_launch_args.split() if arg]
+
+    @property
+    def proxies_file(self) -> Path:
+        return self.data_dir / "proxies.json"
+
+    @property
+    def credentials_file(self) -> Path:
+        return self.data_dir / "credentials.json"
+
+    @property
+    def ant_profiles_file(self) -> Path:
+        return self.data_dir / "environments.json"
 
     @field_validator("browser_profile_dir", mode="before")
     @classmethod

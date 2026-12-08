@@ -6,7 +6,9 @@ extension for one-click cookie import (served by ``GET /admin/extension.zip``).
 
 from __future__ import annotations
 
+import contextlib
 import io
+import logging
 import time
 import zipfile
 from pathlib import Path
@@ -20,17 +22,25 @@ from ... import __version__
 from ...accounts.keepalive import renew_account
 from ...accounts.model import Account, AccountStatus
 from ...auth.keys import ApiKey
-from ...errors import InvalidRequest, Muse2APIError, NotFound
+from ...errors import AccountConflict, InvalidRequest, Muse2APIError, NotFound, UpstreamAuthError
 from ...services.container import Services
 from ...services.request_log import RequestQuery
-from ...upstream.muse import missing_session_cookies
+from ...upstream.muse import SESSION_COOKIES, missing_session_cookies
 from ..deps import get_services, require_admin_key
-from ..schemas import AccountCreate, AccountsImportRequest, AccountUpdate, KeyCreate, KeyUpdate
+from ..schemas import (
+    AccountCreate,
+    AccountDraftCreate,
+    AccountsImportRequest,
+    AccountUpdate,
+    KeyCreate,
+    KeyUpdate,
+)
 
 router = APIRouter(prefix="/admin", tags=["admin"], dependencies=[Depends(require_admin_key)])
 
 EXTENSION_DIR = Path(__file__).resolve().parents[2] / "web" / "extension"
 """Unpacked Chrome extension that imports muse.ai cookies into this gateway."""
+log = logging.getLogger(__name__)
 
 
 def _parse_cookie_header(value: str) -> dict[str, str]:
@@ -87,16 +97,53 @@ def parse_cookies(value: Any) -> tuple[dict[str, str], dict[str, int]]:
     raise InvalidRequest(message)
 
 
-def _build_account(item: AccountCreate) -> Account:
-    """Build an Account from a create payload, normalising the cookie format first."""
-    cookies, expires = parse_cookies(item.cookies)
+def _session_data(value: Any, supplied_expiries: dict[str, int]) -> tuple[dict[str, str], dict[str, int]]:
+    cookies, expires = parse_cookies(value)
     cookies = {k: v for k, v in cookies.items() if v}
-    expires = {k: v for k, v in expires.items() if k in cookies}
     if not cookies:
         message = "cookies must not be empty"
         raise InvalidRequest(message)
-    return Account(label=item.label, cookies=cookies,
-                   cookie_expires={**expires, **item.cookie_expires}, enabled=item.enabled)
+    return cookies, {k: v for k, v in {**expires, **supplied_expiries}.items() if k in cookies}
+
+
+async def _check_session(svc: Services, account: Account) -> None:
+    """Set the outcome of an explicit administrator session check."""
+    account.session_checked_at = time.time()
+    account.status = AccountStatus.PENDING
+    account.last_error = None
+    expired = any(account.cookie_expires.get(name, float("inf")) <= time.time()
+                  for name in account.cookies if name in SESSION_COOKIES)
+    if missing_session_cookies(account.cookies):
+        account.last_error = "missing_session_cookies"
+    elif expired:
+        account.status = AccountStatus.INVALID
+        account.last_error = "upstream_auth_failed"
+    else:
+        try:
+            info = await svc.driver.check_session(account)
+        except UpstreamAuthError:
+            account.status = AccountStatus.INVALID
+            account.last_error = "upstream_auth_failed"
+        except Exception:
+            account.last_error = "session_check_unavailable"
+        else:
+            if info.ok:
+                account.cookies.update(info.cookies)
+                account.cookie_expires.update(info.cookie_expires)
+                account.status = AccountStatus.ACTIVE
+            else:
+                account.last_error = "session_not_confirmed"
+    if account.last_error:
+        log.info("account %s: %s", account.id, account.last_error)
+
+
+async def _import_account(svc: Services, item: AccountCreate) -> Account:
+    cookies, expires = _session_data(item.cookies, item.cookie_expires)
+    account = Account(label=item.label, cookies=cookies, cookie_expires=expires,
+                      enabled=item.enabled, status=AccountStatus.PENDING)
+    if account.enabled:
+        await _check_session(svc, account)
+    return await svc.pool.upsert(account)
 
 
 def _get(svc: Services, account_id: str) -> Account:
@@ -124,8 +171,7 @@ async def list_accounts(svc: Annotated[Services, Depends(get_services)]) -> dict
 
 @router.post("/accounts")
 async def create_account(body: AccountCreate, svc: Annotated[Services, Depends(get_services)]) -> dict[str, Any]:
-    acc = _build_account(body)
-    await svc.pool.upsert(acc)
+    acc = await _import_account(svc, body)
     return {"account": acc.public(), "missing_cookies": missing_session_cookies(acc.cookies)}
 
 
@@ -136,37 +182,69 @@ async def import_accounts(body: AccountsImportRequest,
     results: list[dict[str, Any]] = []
     for i, item in enumerate(body.accounts):
         try:
-            acc = _build_account(item)
+            acc = await _import_account(svc, item)
         except Muse2APIError as e:
             results.append({"index": i, "ok": False, "error": e.message, "code": e.code})
             continue
-        await svc.pool.upsert(acc)
         results.append({"index": i, "ok": True, "account": acc.public(),
                         "missing_cookies": missing_session_cookies(acc.cookies)})
     return {"data": results}
 
 
+@router.post("/accounts/drafts", status_code=201)
+async def create_account_draft(body: AccountDraftCreate,
+                               svc: Annotated[Services, Depends(get_services)]) -> dict[str, Any]:
+    label = body.label.strip()
+    if not label:
+        raise InvalidRequest("account label is required")
+    draft = await svc.pool.upsert(Account(label=label, status=AccountStatus.PENDING))
+    return {"account": draft.public()}
+
+
 @router.patch("/accounts/{account_id}")
 async def update_account(account_id: str, body: AccountUpdate,
                          svc: Annotated[Services, Depends(get_services)]) -> dict[str, Any]:
-    acc = _get(svc, account_id)
-    if body.label is not None:
-        acc.label = body.label
-    if body.enabled is not None:
-        acc.enabled = body.enabled
-    if body.cookies is not None:
-        acc.cookies = {k: v for k, v in body.cookies.items() if v}
-        # Fresh cookies give an invalid account another chance.
-        acc.status = AccountStatus.ACTIVE
-        acc.last_error = None
-    if body.cookie_expires is not None:
-        acc.cookie_expires = body.cookie_expires
-    await svc.pool.upsert(acc)
+    replacing = body.cookies is not None
+    async with svc.pool.maintain(account_id, idle=replacing) as acc:
+        if replacing:
+            cookies, expires = _session_data(body.cookies, body.cookie_expires or {})
+            candidate = acc.model_copy(update={"cookies": cookies, "cookie_expires": expires})
+            await _check_session(svc, candidate)
+            if candidate.status != AccountStatus.ACTIVE:
+                raise InvalidRequest("Session could not be verified",
+                                     code=candidate.last_error or "session_not_confirmed")
+            try:
+                await svc.driver.discard_session(acc)
+            except Exception:
+                log.warning("account %s: session_cleanup_failed", acc.id)
+                raise AccountConflict("Could not clear previous browser state. Try again") from None
+            acc.cookies = candidate.cookies
+            acc.cookie_expires = candidate.cookie_expires
+            acc.session_checked_at = candidate.session_checked_at
+            acc.status, acc.cooldown_until, acc.last_error = AccountStatus.ACTIVE, 0.0, None
+            acc.meta = {}
+        elif body.cookie_expires is not None:
+            acc.cookie_expires = body.cookie_expires
+        if body.label is not None:
+            acc.label = body.label
+        if body.enabled is not None:
+            acc.enabled = body.enabled
+            if not replacing and acc.enabled and acc.status == AccountStatus.PENDING:
+                await _check_session(svc, acc)
+        await svc.pool.upsert(acc)
     return {"account": acc.public()}
 
 
 @router.delete("/accounts/{account_id}")
 async def delete_account(account_id: str, svc: Annotated[Services, Depends(get_services)]) -> dict[str, Any]:
+    """Drop the account and everything bound to it: browser state, Ant profile, proxy."""
+    account = svc.pool.get(account_id)
+    if account is not None:
+        with contextlib.suppress(Exception):
+            await svc.driver.discard_session(account)
+        with contextlib.suppress(Exception):
+            await svc.logins.forget(account)
+        await svc.proxies.unbind(account_id)
     if not await svc.pool.remove(account_id):
         message = f"account '{account_id}' not found"
         raise NotFound(message)
@@ -175,11 +253,13 @@ async def delete_account(account_id: str, svc: Annotated[Services, Depends(get_s
 
 @router.post("/accounts/{account_id}/reset")
 async def reset_account(account_id: str, svc: Annotated[Services, Depends(get_services)]) -> dict[str, Any]:
-    acc = _get(svc, account_id)
-    acc.status, acc.cooldown_until, acc.last_error = AccountStatus.ACTIVE, 0.0, None
-    acc.meta.pop("kind_blocked_until", None)  # e.g. video after an unconfirmed VM wake
-    acc.meta.pop("wake_blocked_until", None)
-    await svc.pool.upsert(acc)
+    async with svc.pool.maintain(account_id) as acc:
+        if acc.status in (AccountStatus.PENDING, AccountStatus.INVALID):
+            raise AccountConflict("Import and verify an authorized session first")
+        acc.status, acc.cooldown_until, acc.last_error = AccountStatus.ACTIVE, 0.0, None
+        acc.meta.pop("kind_blocked_until", None)
+        acc.meta.pop("wake_blocked_until", None)
+        await svc.pool.upsert(acc)
     return {"account": acc.public()}
 
 
@@ -200,12 +280,14 @@ async def account_quota(account_id: str,
     409 while every tab of the account is serving a request. Drivers that do not
     implement ``MuseDriver.quota`` raise ``FeatureNotImplemented`` (HTTP 501).
     """
-    acc = _get(svc, account_id)
-    if refresh and (forget := getattr(svc.driver, "forget_quota", None)):
-        forget(acc.id)
-    snapshot = await svc.driver.quota(acc)
-    acc.meta["quota"] = {"checked_at": time.time(), **snapshot}
-    await svc.pool.upsert(acc)
+    async with svc.pool.maintain(account_id, idle=False) as acc:
+        if acc.status in (AccountStatus.PENDING, AccountStatus.INVALID):
+            raise AccountConflict("Import and verify an authorized session first")
+        if refresh and (forget := getattr(svc.driver, "forget_quota", None)):
+            forget(acc.id)
+        snapshot = await svc.driver.quota(acc)
+        acc.meta["quota"] = {"checked_at": time.time(), **snapshot}
+        await svc.pool.upsert(acc)
     return {"account_id": acc.id, "quota": acc.meta["quota"]}
 
 

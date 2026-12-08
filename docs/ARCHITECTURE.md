@@ -96,6 +96,50 @@ class MuseDriver(ABC):
 - Output detection polls the text of the last assistant bubble and emits the new part. The reply is considered finished once the Stop button is gone and the text has stopped changing.
 - Media: wait for a new attachment node, then `fetch()` its `blob:` URL inside the page and return the bytes as base64.
 
+## Per-account environments
+
+Every account is one device: `drivers/browser/environments.py` derives a frozen
+`LaunchSpec` from `Account.fingerprint_seed` — user-data directory, `--fingerprint`
+seed, platform/UA/locale/timezone, and the account's proxy. The spec is a pure
+function of `(account.id, seed, settings, proxy)`; the seed is frozen on first use so
+a restarted browser never drifts, and two accounts cannot share a directory or an
+otherwise identical environment.
+
+The driver reaches a browser through a pluggable backend (`drivers/browser/backends/`),
+selected by `MUSE2API_BROWSER_BACKEND`:
+
+| backend | isolation | notes |
+| --- | --- | --- |
+| `local` | one shared Chromium, one browser context per account | legacy; refuses accounts that have a bound proxy, because they would egress from the host |
+| `local-fp` | one fingerprint-chromium process per account | own port, own profile dir, own `--proxy-server`; no external dependency |
+| `ant` | one Ant Browser profile (and Chromium) per account | drives the Ant Launch API; see [DEPLOY-ANT.md](DEPLOY-ANT.md) |
+
+`BrowserDriver` keeps one `Engine` (port + CDP session + optional context) per account
+and reuses it across tabs; `Release`/`discard_session` tears it down for per-account
+backends and only disposes the context for the shared one.
+
+## Proxy pool (1 account → 1 proxy)
+
+`accounts/proxies.py` is an exclusive pool: an account is bound to at most one proxy
+and a proxy to at most one account. `resolve()` **raises** `ProxyUnavailable` instead of
+returning `None`, so a request for a bound account can never silently egress from the
+host; `MUSE2API_ALLOW_DIRECT_EGRESS=true` is the explicit override. The same rule
+applies to the browser (`--proxy-server`) and to non-browser calls
+(`renew_session` uses `httpx(... proxy=..., trust_env=False)`).
+
+Health checks run on an interval, and `exit_ip` is recorded per proxy: an account whose
+proxy changes exit IP between checks is flagged, because "one account, one IP" is the
+whole point of the binding.
+
+## Login tasks
+
+`services/login.py` runs an account login as a state machine driven over CDP:
+`provisioning → launching → opening → submitting → [totp] → capturing → verifying`.
+It uses that account's own Ant profile, so the profile keeps the cookies; the captured
+jar is verified through the account's proxy (`renew_session`) and only then written to
+the pool. `mode=manual` opens the page and waits for an operator, exposing the latest
+screenshot through `/admin/logins/{id}/screenshot`.
+
 ## Roadmap
 
 Reserved modules and outstanding work are tracked in [TODO.md](../TODO.md) at the repository root.

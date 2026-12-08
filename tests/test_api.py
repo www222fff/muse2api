@@ -9,6 +9,8 @@ import pytest
 from fastapi.testclient import TestClient
 
 from muse2api.config import Settings
+from muse2api.drivers.base import SessionInfo
+from muse2api.errors import UpstreamAuthError
 
 
 def test_health(client: TestClient):
@@ -366,7 +368,9 @@ def test_image_edits_rejects_bad_input(client: TestClient, auth: dict[str, str])
 
 def test_admin_account_quota(client: TestClient, admin: dict[str, str]):
     r = client.post("/admin/accounts", headers=admin,
-                    json={"label": "q1", "cookies": {"hatch_sess": "secretvalue123"}})
+                    json={"label": "q1", "cookies": {
+                        "hatch_sess": "secretvalue123", "hatch_native_auth_device": "fixture",
+                    }})
     acc_id = r.json()["account"]["id"]
 
     q = client.get(f"/admin/accounts/{acc_id}/quota", headers=admin)
@@ -391,6 +395,7 @@ def test_admin_accounts_crud(client: TestClient, auth: dict[str, str], admin: di
     acc = r.json()["account"]
     assert acc["cookies"]["hatch_sess"] != "secretvalue123"
     assert r.json()["missing_cookies"] == ["hatch_native_auth_device"]
+    assert acc["status"] == "pending"
 
     patched = client.patch(f"/admin/accounts/{acc['id']}", headers=admin, json={"enabled": False})
     assert patched.json()["account"]["enabled"] is False
@@ -399,7 +404,7 @@ def test_admin_accounts_crud(client: TestClient, auth: dict[str, str], admin: di
     renewed = client.post(f"/admin/accounts/{acc['id']}/renew", headers=admin).json()
     deleted = client.delete(f"/admin/accounts/{acc['id']}", headers=admin)
     total = client.get("/admin/status", headers=admin).json()["accounts"]["total"]
-    assert (renewed["ok"], deleted.status_code, total) == (True, 200, 0)
+    assert (renewed["ok"], deleted.status_code, total) == (False, 200, 0)
 
 
 def test_admin_account_cookie_header_string(client: TestClient, admin: dict[str, str]):
@@ -447,6 +452,54 @@ def test_admin_accounts_bulk_import(client: TestClient, admin: dict[str, str]):
     assert [x["ok"] for x in rows] == [True, True, False]
     assert rows[2]["code"] == "invalid_request"
     assert client.get("/admin/status", headers=admin).json()["accounts"]["total"] == 2
+
+
+def test_account_session_replacement_after_upstream_rejection(
+    client: TestClient, auth: dict[str, str], admin: dict[str, str], monkeypatch, caplog,
+):
+    pool = client.app.state.services.pool
+    driver = client.app.state.services.driver
+    monkeypatch.setattr(driver, "requires_account", True)
+    secret = "sentinel-secret-value"
+    cookies = f"hatch_sess={secret}; hatch_native_auth_device=fixture-device"
+    first = client.post("/admin/accounts", headers=admin, json={"cookies": cookies}).json()["account"]
+    path = f"/admin/accounts/{first['id']}"
+    assert first["status"] == "active"
+    assert first["session_checked_at"] > 0
+    assert set(first["cookies"].values()) == {"***"}
+
+    async def rejected(account):
+        raise UpstreamAuthError(secret)
+
+    monkeypatch.setattr(driver, "renew_session", rejected)
+    assert client.post(f"{path}/renew", headers=admin).json()["error"] == "upstream_auth_failed"
+    assert client.get("/readyz").json()["ready"] is False
+    chat = {"messages": [{"role": "user", "content": "test"}]}
+    assert client.post("/v1/chat/completions", headers=auth, json=chat).status_code == 503
+    assert client.post(f"{path}/reset", headers=admin).status_code == 409
+
+    other = client.post("/admin/accounts", headers=admin, json={
+        "enabled": False, "cookies": "hatch_sess=other; hatch_native_auth_device=other",
+    }).json()["account"]
+    failed = client.patch(path, headers=admin, json={"cookies": cookies})
+    assert failed.json()["error"]["code"] == "upstream_auth_failed"
+    assert secret not in failed.text and secret not in caplog.text
+    assert pool.get(first["id"]).status.value == "invalid"
+    assert client.get("/admin/status", headers=admin).json()["accounts"]["pending"] == 1
+
+    async def verified(account):
+        assert account.cookies["hatch_sess"] == "replacement"
+        return SessionInfo(ok=True)
+
+    monkeypatch.setattr(driver, "check_session", verified)
+    updated = client.patch(path, headers=admin, json={
+        "cookies": "hatch_sess=replacement; hatch_native_auth_device=fixture-device",
+    }).json()["account"]
+    assert updated["id"] == first["id"] and updated["status"] == "active"
+    assert pool.get(other["id"]).cookies["hatch_sess"] == "other"
+    assert client.post("/v1/chat/completions", headers=auth, json=chat).status_code == 200
+    assert client.patch(path, headers=admin, json={"enabled": False}).status_code == 200
+    assert client.post("/v1/chat/completions", headers=auth, json=chat).status_code == 503
 
 
 def _keepalive_parts(lines: list[str]) -> tuple[list[str], list[str]]:

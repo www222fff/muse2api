@@ -28,10 +28,12 @@ from typing import Any, Literal, cast
 from urllib.parse import urlsplit
 
 from ...accounts.model import Account
+from ...accounts.proxies import ProxyEntry, ProxyPool
 from ...config import Settings
 from ...core.prompt import followup_text
 from ...errors import (
     Muse2APIError,
+    ProxyUnavailable,
     UpstreamAuthError,
     UpstreamError,
     UpstreamQuotaError,
@@ -51,8 +53,10 @@ from ..base import (
     VideoRequest,
 )
 from . import dom, html_markdown
+from .backends import Engine, create_backend
+from .backends.ant import AntBackend
 from .cdp import CDPError, CDPSession
-from .chromium import ChromiumProcess, find_chromium
+from .egress import verify_browser_exit
 from .html_markdown import html_to_markdown
 
 log = logging.getLogger(__name__)
@@ -162,6 +166,8 @@ class Tab:
     stale: bool = False
     """Cookies were renewed; close this tab once it is idle."""
     closed: bool = False
+    engine: Engine | None = None
+    """Browser endpoint this tab belongs to (per-account backends), or None for fakes."""
 
     @property
     def has_state(self) -> bool:
@@ -200,11 +206,10 @@ class BrowserDriver(MuseDriver):
 
     def __init__(self, settings: Settings) -> None:
         self.settings = settings
-        self._chromium: ChromiumProcess | None = None
-        self._browser: CDPSession | None = None
-        # One browser context (cookie jar) per account, holding up to
-        # account_max_concurrency tabs; each request checks one tab out.
-        self._contexts: dict[str, str] = {}
+        self._backend = create_backend(settings)
+        # One engine (browser) per account; the legacy backend shares a single process
+        # and is therefore marked not-owned, so releasing leaves it running.
+        self._engines: dict[str, Engine] = {}
         self._tabs: dict[str, list[Tab]] = {}
         self._opening: dict[str, int] = {}
         self._tab_cond = asyncio.Condition()
@@ -213,6 +218,89 @@ class BrowserDriver(MuseDriver):
         self._quota_cache: dict[str, dict[str, Any]] = {}
         self._quota_locks: dict[str, asyncio.Lock] = {}
         self._warming: dict[str, asyncio.Task[None]] = {}
+        self._proxies: ProxyPool | None = None
+        self._pool_warned = False
+
+    @property
+    def ant_backend(self) -> AntBackend | None:
+        return self._backend if isinstance(self._backend, AntBackend) else None
+
+    # ------------------------------------------------------------ egress
+    def attach_proxy_pool(self, proxies: ProxyPool) -> None:
+        """Hand the per-account pool to the driver.
+
+        Every account then egresses through its own proxy. Without this call the
+        driver keeps the legacy behaviour where ``MUSE2API_BROWSER_PROXY`` is the
+        single, shared proxy.
+        """
+        self._proxies = proxies
+
+    def _proxy_entry(self, account: Account) -> ProxyEntry | None:
+        """Proxy entry bound to this account, or ``None`` when none applies.
+
+        Raises :class:`ProxyUnavailable` rather than returning ``None`` once the pool
+        is in use: a direct call would expose the host and tie the account to it.
+        An entirely empty pool keeps the legacy behaviour so an operator who has not
+        configured proxies yet is not locked out.
+        """
+        pool = self._proxies
+        if pool is None or not self.settings.proxy_pool_enabled:
+            if self.settings.proxy_require_binding:
+                raise ProxyUnavailable("strict proxy mode requires an attached proxy pool")
+            return None
+        try:
+            entry = pool.resolve(account.id)
+        except ProxyUnavailable:
+            if self.settings.proxy_require_binding:
+                raise
+            if self.settings.allow_direct_egress:
+                return None
+            if pool.stats()["total"] == 0:
+                self._warn_empty_pool()
+                return None
+            raise
+        if self.settings.proxy_require_binding and account.session_proxy_route != entry.route:
+            raise ProxyUnavailable("authorize the account on its current proxy before using it")
+        return entry
+
+    def egress_proxy(self, account: Account) -> str | None:
+        """Proxy URL for this account's non-browser calls (session renewal, quota)."""
+        entry = self._proxy_entry(account)
+        return entry.url if entry is not None else None
+
+    def _warn_empty_pool(self) -> None:
+        if not self._pool_warned:
+            self._pool_warned = True
+            log.warning(
+                "proxy pool is enabled but empty: accounts egress without a proxy "
+                "until proxies are imported",
+            )
+
+    def _require_isolated_egress(self, account: Account) -> None:
+        """Refuse to load an account whose traffic would escape its proxy.
+
+        The legacy backend runs one Chromium for everyone, so a bound account served
+        by it would browse from the host IP and silently defeat the whole 1:1 rule.
+        """
+        if self._proxies is None or not self.settings.proxy_pool_enabled:
+            if self.settings.proxy_require_binding:
+                raise ProxyUnavailable("strict proxy mode requires an attached proxy pool")
+            return
+        if self.settings.allow_direct_egress:
+            return
+        if self._proxies.bound_proxy_id(account.id) is None:
+            if not self.settings.proxy_require_binding:
+                return
+            raise ProxyUnavailable(
+                "account has no proxy binding and MUSE2API_PROXY_REQUIRE_BINDING=true: "
+                "refusing to serve it from the host IP",
+            )
+        if self.settings.browser_backend == "local":
+            message = (
+                "account has a bound proxy but MUSE2API_BROWSER_BACKEND=local shares one "
+                "Chromium process; set local-fp or ant for per-account egress"
+            )
+            raise ProxyUnavailable(message)
 
     # ------------------------------------------------------------ lifecycle
     async def startup(self) -> None:
@@ -220,14 +308,9 @@ class BrowserDriver(MuseDriver):
         # its log shows a different commit/paths than the code just deployed.
         log.info("browser driver build: commit=%s driver.py=%s html_markdown=%s",
                  _git_commit(), _DRIVER_PATH, _HTML_MARKDOWN_PATH)
-        exe = find_chromium(self.settings.chromium_path)
-        self._chromium = ChromiumProcess(
-            exe, self.settings.cdp_port, self.settings.profile_dir,
-            headless=self.settings.headless, proxy=self.settings.browser_proxy,
-            data_dir=self.settings.data_dir,
-        )
-        ws_url = await self._chromium.start()
-        self._browser = await CDPSession.connect(ws_url)
+        log.info("browser backend: %s (per-account engines: %s)",
+                 self._backend.name, self._backend.name != "local")
+        await self._backend.startup()
         log.info("browser driver ready")
 
     async def shutdown(self) -> None:
@@ -236,15 +319,16 @@ class BrowserDriver(MuseDriver):
         for tabs in self._tabs.values():
             for tab in tabs:
                 await self._close_tab(tab)
-        if self._browser:
-            await self._browser.close()
-        if self._chromium:
-            await self._chromium.stop()
+        for account_id in list(self._engines):
+            await self._drop_engine(account_id)
+        await self._backend.shutdown()
 
     async def health(self) -> dict[str, Any]:
-        ok = self._browser is not None and not self._browser.closed
+        backend = await self._backend.health()
+        ok = bool(backend.get("ok")) and self._backend.ready()
         tabs = [t for ts in self._tabs.values() for t in ts]
-        return {"driver": self.name, "ok": ok, "tabs": len(tabs),
+        return {"driver": self.name, "backend": self._backend.name, "ok": ok,
+                "engines": len(self._engines), "tabs": len(tabs),
                 "busy_tabs": sum(t.busy for t in tabs)}
 
     # ------------------------------------------------------------ tabs
@@ -261,7 +345,7 @@ class BrowserDriver(MuseDriver):
     def _claim_or_plan(self, account: Account, tabs: list[Tab], limit: int,
                        prefer: Callable[[Tab], bool] | None) -> tuple[Tab | None, bool]:
         """Return (tab to use, or None; whether to open a fresh tab)."""
-        idle = [t for t in tabs if not t.busy]
+        idle = [t for t in tabs if not (t.busy or t.stale)]
         idle.sort(key=lambda t: not t.warm)
         match = self._best_idle_tab(idle, prefer)
         can_open = len(tabs) + self._opening.get(account.id, 0) < limit
@@ -295,6 +379,7 @@ class BrowserDriver(MuseDriver):
         async with self._tab_cond:
             while True:
                 tabs = self._tabs.setdefault(account.id, [])
+                self._retire_changed_routes(account, tabs)
                 dead.extend(self._drop_dead_tabs(tabs))
                 tab, to_open = self._claim_or_plan(account, tabs, limit, prefer)
                 if tab is not None or to_open:
@@ -305,6 +390,14 @@ class BrowserDriver(MuseDriver):
         for t in dead:
             await self._close_tab(t)
         if tab:
+            try:
+                self._retire_changed_routes(account, [tab])
+            except ProxyUnavailable:
+                await self._checkin(tab)
+                raise
+            if tab.stale:
+                await self._checkin(tab)
+                raise ProxyUnavailable("proxy changed while reserving the browser tab")
             return tab
         try:
             tab = await self._open_tab(account)
@@ -333,63 +426,100 @@ class BrowserDriver(MuseDriver):
         async with self._tab_cond:
             self._tab_cond.notify_all()
 
-    async def _ensure_browser(self) -> CDPSession:
-        if self._browser is not None and not self._browser.closed:
-            return self._browser
-        log.info("reconnecting browser / CDP session...")
-        if self._chromium is None:
-            message = "chromium process was never started"
-            raise RuntimeError(message)
-        ws_url = await self._chromium.start()
-        self._browser = await CDPSession.connect(ws_url)
-        self._contexts.clear()
-        return self._browser
+    async def _engine(self, account: Account) -> Engine:
+        """Browser endpoint serving ``account``, started on first use.
 
-    async def _browser_send(self, method: str, params: dict[str, Any]) -> dict[str, Any]:
-        """Send a CDP command, reconnecting once on transport-level failure."""
-        browser = await self._ensure_browser()
-        try:
-            return await browser.send(method, params)
-        except Exception:  # noqa: BLE001 - reconnect and retry once on transport errors
-            browser = await self._ensure_browser()
-            return await browser.send(method, params)
-
-    async def _context(self, account: Account) -> str:
+        The pool caps accounts per engine, so concurrent callers serialise only on the
+        first acquisition; every later request reuses the running browser.
+        """
         async with self._ctx_lock:
-            await self._ensure_browser()
-            if ctx := self._contexts.get(account.id):
-                return ctx
-            res = await self._browser_send(
-                "Target.createBrowserContext", {"disposeOnDetach": False},
-            )
-            self._contexts[account.id] = res["browserContextId"]
-            return res["browserContextId"]
+            proxy = self._proxy_entry(account)
+            route = proxy.route if proxy is not None else None
+            engine = self._engines.get(account.id)
+            if engine is not None and engine.alive and engine.proxy_route == route:
+                engine.touch()
+                return engine
+            if engine is not None:
+                await self._drop_engine(account.id)
+            engine = await self._backend.acquire(account, proxy)
+            engine.proxy_route = route
+            try:
+                if self.settings.proxy_require_binding and proxy is not None:
+                    await verify_browser_exit(engine, self.settings.ip_echo_url, proxy.exit_ip)
+                current = self._proxy_entry(account)
+                if (current.route if current is not None else None) != route:
+                    raise ProxyUnavailable("proxy changed while starting the browser")
+            except BaseException:
+                with contextlib.suppress(Exception):
+                    await self._backend.dispose_context(engine)
+                if engine.owned:
+                    with contextlib.suppress(Exception):
+                        await self._backend.release(engine)
+                raise
+            if engine.profile_id is not None:
+                account.ant_profile_id = engine.profile_id
+            self._engines[account.id] = engine
+            return engine
+
+    def _retire_changed_routes(self, account: Account, tabs: list[Tab]) -> None:
+        self._require_isolated_egress(account)
+        proxy = self._proxy_entry(account)
+        route = proxy.route if proxy is not None else None
+        for tab in tabs:
+            if tab.engine is not None and tab.engine.proxy_route != route:
+                tab.stale = True
+
+    async def _drop_engine(self, account_id: str) -> None:
+        """Drop this account's browser endpoint, keeping nothing half-open.
+
+        The shared (``local``) backend must not be stopped: only its per-account
+        context is disposed, which is what makes releasing an account cheap.
+        """
+        engine = self._engines.pop(account_id, None)
+        if engine is None:
+            return
+        with contextlib.suppress(Exception):
+            await self._backend.dispose_context(engine)
+        if engine.owned:
+            with contextlib.suppress(Exception):
+                await self._backend.release(engine)
+
+    async def _browser_send(self, engine: Engine, method: str,
+                            params: dict[str, Any]) -> dict[str, Any]:
+        """Send a browser-level CDP command, reconnecting once on transport failure."""
+        try:
+            if engine.browser.closed:
+                message = "browser CDP session is closed"
+                raise CDPError(message)
+            return await engine.browser.send(method, params)
+        except Exception:  # noqa: BLE001 - reconnect and retry once on transport errors
+            log.info("reconnecting browser endpoint for account %s...", engine.account_id)
+            engine = await self._backend.reconnect(engine)
+            return await engine.browser.send(method, params)
 
     async def _open_tab(self, account: Account) -> Tab:
         if missing := muse.missing_session_cookies(account.cookies):
             message = f"account is missing session cookies: {', '.join(missing)}"
             raise UpstreamAuthError(message)
-        await self._ensure_browser()
-        if self._chromium is None:
-            message = "chromium process was never started"
-            raise RuntimeError(message)
-        context_id = await self._context(account)
+        self._require_isolated_egress(account)
+        engine = await self._engine(account)
+        params: dict[str, Any] = {"url": "about:blank", "newWindow": True}
+        if engine.context_id:
+            params["browserContextId"] = engine.context_id
         # A window per tab: Chromium throttles background tabs of a shared window,
         # which made parallel requests on one account run one after another.
-        target = await self._browser_send(
-            "Target.createTarget",
-            {"url": "about:blank", "browserContextId": context_id, "newWindow": True},
-        )
+        target = await self._browser_send(engine, "Target.createTarget", params)
         target_id = target["targetId"]
+        authority = f"{engine.cdp_host}:{engine.cdp_port or engine.port}"
         session = await CDPSession.connect(
-            f"ws://127.0.0.1:{self._chromium.port}/devtools/page/{target_id}",
+            f"ws://{authority}/devtools/page/{target_id}",
         )
         for domain in ("Page", "Runtime", "Network"):
             await session.send(f"{domain}.enable")
         await session.send("Emulation.setFocusEmulationEnabled", {"enabled": True})
         await session.send("Page.setWebLifecycleState", {"state": "active"})
         await self._set_cookies(session, account)
-        return Tab(account.id, context_id, target_id, session)
+        return Tab(account.id, engine.context_id or "", target_id, session, engine=engine)
 
     async def _close_tab(self, tab: Tab) -> None:
         """Idempotent; marks the tab closed first so a cancelled close never leaves it
@@ -405,17 +535,18 @@ class BrowserDriver(MuseDriver):
             if tab in tabs:
                 tabs.remove(tab)
             last = not tabs and not self._opening.get(tab.account_id)
-            context_id = self._contexts.pop(tab.account_id, None) if last else None
             self._tab_cond.notify_all()
         await tab.session.close()
-        if self._browser and not self._browser.closed:
+        engine = tab.engine
+        if engine is not None and not engine.browser.closed:
             with contextlib.suppress(Exception):
-                await self._browser.send("Target.closeTarget", {"targetId": tab.target_id})
-            if context_id:
-                with contextlib.suppress(Exception):
-                    await self._browser.send(
-                        "Target.disposeBrowserContext", {"browserContextId": context_id},
-                    )
+                await engine.browser.send("Target.closeTarget", {"targetId": tab.target_id})
+        if last and engine is not None and engine.context_id:
+            # Free the cookie jar of a shared browser; a per-account browser keeps
+            # running so the next request does not pay for another launch.
+            with contextlib.suppress(Exception):
+                await self._backend.dispose_context(engine)
+            engine.context_id = None
 
     @staticmethod
     async def _set_cookies(session: CDPSession, account: Account) -> None:
@@ -975,7 +1106,7 @@ class BrowserDriver(MuseDriver):
 
     def prewarm(self, account: Account) -> None:
         """Top up ``account``'s warm threads in the background (``MUSE2API_WARM_THREADS``)."""
-        if self.settings.warm_threads <= 0 or self._browser is None:
+        if self.settings.warm_threads <= 0 or not self._backend.ready():
             return
         task = self._warming.get(account.id)
         if task and not task.done():
@@ -1299,11 +1430,15 @@ class BrowserDriver(MuseDriver):
         return idle
 
     async def renew_session(self, account: Account) -> SessionInfo:
-        info = await muse.renew_session(account.cookies)
+        proxy = self._proxy_entry(account)
+        route = proxy.route if proxy is not None else None
+        info = await muse.renew_session(account.cookies, proxy=proxy.url if proxy else None)
         # Cookies live in the account's browser context, so writing the rotated ones
         # through any open tab updates every tab and keeps hot and warm pages alive.
         async with self._tab_cond:
-            live = self._live_tabs(account)
+            self._retire_changed_routes(account, self._tabs.get(account.id, []))
+            live = [tab for tab in self._live_tabs(account)
+                    if tab.engine is None or tab.engine.proxy_route == route]
         if live:
             rotated = account.model_copy(update={
                 "cookies": {**account.cookies, **info.cookies},
@@ -1319,6 +1454,33 @@ class BrowserDriver(MuseDriver):
         for tab in idle:
             await self._close_tab(tab)
         return info
+
+    async def check_session(self, account: Account) -> SessionInfo:
+        return await muse.renew_session(
+            account.cookies, proxy=self.egress_proxy(account), wake_vm=False,
+        )
+
+    async def discard_session(self, account: Account) -> None:
+        if (task := self._warming.pop(account.id, None)) is not None:
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await task
+        async with self._ctx_lock:
+            engine = self._engines.pop(account.id, None)
+            async with self._tab_cond:
+                tabs = self._tabs.pop(account.id, [])
+                for tab in tabs:
+                    tab.closed, tab.busy = True, False
+                self._tab_cond.notify_all()
+        if engine is not None:
+            with contextlib.suppress(Exception):
+                await self._backend.dispose_context(engine)
+            if engine.owned:
+                with contextlib.suppress(Exception):
+                    await self._backend.release(engine)
+        for tab in tabs:
+            await tab.session.close()
+        self.forget_quota(account.id)
 
     # ------------------------------------------------------------ quota
     _QUOTA_CLICK_TIMEOUT = 8.0
@@ -1380,6 +1542,7 @@ class BrowserDriver(MuseDriver):
         has none open or opening. Raises ``AccountBusy`` when every tab is in use."""
         async with self._tab_cond:
             tabs = [t for t in self._tabs.get(account.id, []) if not t.closed]
+            self._retire_changed_routes(account, tabs)
             idle = self._idle_tabs(tabs)
             if idle:
                 tab = self._first_free_idle(idle)

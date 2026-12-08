@@ -142,5 +142,11 @@ class MuseDriver(ABC):
     async def renew_session(self, account: Account) -> SessionInfo:  # noqa: ARG002
         self._unsupported("session renewal")
 
+    async def check_session(self, account: Account) -> SessionInfo:
+        return await self.renew_session(account)
+
+    async def discard_session(self, account: Account) -> None:  # noqa: B027
+        """Release browser state after an administrator replaces a session."""
+
     async def quota(self, account: Account) -> dict[str, Any]:  # noqa: ARG002
         self._unsupported("quota lookup")

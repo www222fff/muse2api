@@ -248,7 +248,9 @@ async def test_capability_flag():
 # ---------------------------------------------------------------- admin routes
 def _account(client: TestClient, admin: dict[str, str]):
     r = client.post("/admin/accounts", headers=admin,
-                    json={"cookies": {"hatch_sess": "secretvalue123"}})
+                    json={"cookies": {
+                        "hatch_sess": "secretvalue123", "hatch_native_auth_device": "fixture",
+                    }})
     return r.json()["account"]["id"]
 
 

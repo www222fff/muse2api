@@ -38,6 +38,25 @@ def find_chromium(configured: str = "") -> str:
     raise FileNotFoundError(message)
 
 
+def free_port(start: int = 19210, *, attempts: int = 200) -> int:
+    """First TCP port >= ``start`` that can be bound on loopback.
+
+    Each per-account browser needs its own DevTools port; probing beats keeping a
+    registry that would go stale when a process dies unexpectedly.
+    """
+    for offset in range(attempts):
+        port = start + offset
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            try:
+                sock.bind(("127.0.0.1", port))
+            except OSError:
+                continue
+        return port
+    message = f"no free TCP port in {start}..{start + attempts - 1}"
+    raise OSError(message)
+
+
 @dataclass(frozen=True)
 class ProcessInfo:
     pid: int
@@ -278,13 +297,15 @@ def _manual_holder_steps(profile_dir: Path, platform: str | None = None) -> str:
 
 class ChromiumProcess:
     def __init__(self, executable: str, port: int, profile_dir: Path, *,
-                 headless: bool = True, proxy: str = "", data_dir: Path | None = None):
+                 headless: bool = True, proxy: str = "", data_dir: Path | None = None,
+                 extra_args: list[str] | None = None):
         self.executable = executable
         self.port = port
         self.profile_dir = profile_dir
         self.headless = headless
         self.proxy = proxy
         self.data_dir = data_dir
+        self.extra_args = list(extra_args or [])
         self.output_log = profile_dir.parent / "chromium-output.log"
         self.proc: asyncio.subprocess.Process | None = None
         self._log_handle: TextIO | None = None
@@ -317,6 +338,7 @@ class ChromiumProcess:
             "--disable-background-networking",
             "--autoplay-policy=no-user-gesture-required",
             "--window-size=1440,2200",
+            *self.extra_args,
             "about:blank",
         ]
         if self.proxy:

@@ -177,8 +177,9 @@ async def test_confirm_window_from_env(upstream: dict[str, Any], monkeypatch: py
 
 
 # ---------------------------------------------------------------- routing
-async def _pool(tmp_path: Path, n=2):
-    pool = AccountPool(JsonAccountStore(tmp_path / "acc.json"), acquire_timeout=0.2)
+async def _pool(tmp_path: Path, n=2, *, strategy="lru"):
+    pool = AccountPool(JsonAccountStore(tmp_path / "acc.json"), acquire_timeout=0.2,
+                       strategy=strategy)
     for i in range(n):
         await pool.upsert(Account(id=f"a{i}", cookies={"hatch_sess": "x"}))
     return pool
@@ -233,7 +234,7 @@ async def test_every_account_unconfirmed_still_serves_video(tmp_path: Path):
 
 
 async def test_gateway_routes_video_around_an_unconfirmed_account(tmp_path: Path):
-    pool = await _pool(tmp_path)
+    pool = await _pool(tmp_path, strategy="round_robin")
     note_wake(pool.get("a0"), {"vm_wake_ok": False})  # type: ignore[arg-type]
     gateway = Gateway(pool, MockDriver())
 
@@ -247,7 +248,7 @@ async def test_gateway_routes_video_around_an_unconfirmed_account(tmp_path: Path
 
 async def test_admin_lists_wake_fields_and_reset_clears_the_block(client: TestClient, admin: dict[str, str]):
     acc_id = client.post("/admin/accounts", headers=admin,
-                         json={"cookies": {"hatch_sess": "secretvalue123"}}).json()["account"]["id"]
+                         json={"cookies": COOKIES}).json()["account"]["id"]
     pool = getattr(client.app, "state").services.pool
     acc = pool.get(acc_id)
     acc.meta.update({"vm_wake_ok": False, "vm_state_after": "SUSPENDED"})

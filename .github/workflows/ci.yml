@@ -2,8 +2,12 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, 'release/**']
+    tags: ['v*']
   pull_request:
+
+permissions:
+  contents: read
 
 jobs:
   test:
@@ -19,3 +23,141 @@ jobs:
       - run: pip install -e '.[dev]'
       - run: ruff check .
       - run: pytest -q
+
+  package:
+    runs-on: ubuntu-latest
+    needs: [test, container]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install build twine
+      - run: python -m build
+      - run: python -m twine check dist/*
+      - name: Verify the installed wheel
+        run: |
+          python -m venv "$RUNNER_TEMP/wheel-env"
+          py="$RUNNER_TEMP/wheel-env/bin/python"
+          "$py" -m pip install dist/*.whl
+          cd "$RUNNER_TEMP"
+          "$py" - <<'PY'
+          from importlib.metadata import distribution
+          from importlib.resources import files
+
+          package = distribution('muse2api')
+          assert any(entry.name == 'muse2api' and entry.group == 'console_scripts'
+                     for entry in package.entry_points)
+          web = files('muse2api').joinpath('web')
+          assert web.joinpath('dashboard.html').is_file()
+          assert web.joinpath('extension', 'manifest.json').is_file()
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: python-distributions
+          path: dist/
+          if-no-files-found: error
+
+  container:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.24.x'
+          cache: false
+      - name: Scan release history and Docker build context
+        run: |
+          export GOBIN="$RUNNER_TEMP/scan-bin"
+          go install github.com/zricethezav/gitleaks/v8@v8.24.3
+          "$GOBIN/gitleaks" git --redact=100 --log-opts='HEAD' .
+          context="$RUNNER_TEMP/muse2api-context"
+          mkdir "$context"
+          git archive HEAD -- .dockerignore Dockerfile README.md pyproject.toml src | tar -x -C "$context"
+          "$GOBIN/gitleaks" dir --redact=100 "$context"
+      - name: Build and smoke-test the container
+        run: |
+          docker build --tag muse2api:ci "$RUNNER_TEMP/muse2api-context"
+          previous="$RUNNER_TEMP/muse2api-previous"
+          mkdir "$previous"
+          git archive e316a46 -- Dockerfile README.md pyproject.toml src | tar -x -C "$previous"
+          docker build --tag muse2api:previous "$previous"
+          docker volume create muse2api-previous-data
+          docker run --detach --name muse2api-ci --publish 127.0.0.1:18610:18610 \
+            --mount type=volume,source=muse2api-previous-data,target=/app/data \
+            --env MUSE2API_DRIVER=mock --env MUSE2API_API_KEY=ci-test-api \
+            --env MUSE2API_ADMIN_KEY=ci-test-admin muse2api:previous
+          curl --fail --retry 20 --retry-connrefused --retry-delay 1 http://127.0.0.1:18610/healthz
+          admin_header='Authorization: Bearer ci-test-admin'
+          curl --fail -H "$admin_header" -H 'Content-Type: application/json' \
+            -d '{"label":"rollback-fixture","cookies":{"hatch_sess":"fixture","hatch_native_auth_device":"fixture"}}' \
+            http://127.0.0.1:18610/admin/accounts
+          docker rm --force muse2api-ci
+          docker volume create muse2api-ci-data
+          docker run --rm --user 0 \
+            --mount type=volume,source=muse2api-previous-data,target=/previous,readonly \
+            --mount type=volume,source=muse2api-ci-data,target=/app/data \
+            --entrypoint sh muse2api:ci -c 'cp -a /previous/. /app/data/'
+          docker run --detach --name muse2api-ci --publish 127.0.0.1:18610:18610 \
+            --mount type=volume,source=muse2api-ci-data,target=/app/data \
+            --env MUSE2API_DRIVER=mock --env MUSE2API_API_KEY=ci-test-api \
+            --env MUSE2API_ADMIN_KEY=ci-test-admin muse2api:ci
+          curl --fail --retry 20 --retry-connrefused --retry-delay 1 http://127.0.0.1:18610/healthz
+          python3 - <<'PY'
+          import json
+          from urllib.error import HTTPError
+          from urllib.request import Request, urlopen
+
+          base = 'http://127.0.0.1:18610'
+          api = {'Authorization': 'Bearer ci-test-api'}
+          admin = {'Authorization': 'Bearer ci-test-admin'}
+
+          def request(path, headers=None, body=None, expected=200):
+              headers = dict(headers or {})
+              if body is not None:
+                  headers['Content-Type'] = 'application/json'
+                  body = json.dumps(body).encode()
+              try:
+                  with urlopen(Request(base + path, data=body, headers=headers), timeout=30) as response:
+                      assert response.status == expected, (path, response.status)
+                      return response.read()
+              except HTTPError as exc:
+                  assert exc.code == expected, (path, exc.code)
+                  return b''
+
+          assert json.loads(request('/healthz'))['ok'] is True
+          assert json.loads(request('/readyz'))['ready'] is True
+          request('/admin/status', api, expected=401)
+          assert 'accounts' in json.loads(request('/admin/status', admin))
+          assert b'<!doctype html>' in request('/dashboard').lower()
+          request('/v1/models', expected=401)
+          models = json.loads(request('/v1/models', api))['data']
+          model = next(item['id'] for item in models if item['kind'] == 'chat')
+          reply = request('/v1/chat/completions', api, {
+              'model': model, 'messages': [{'role': 'user', 'content': 'Hello'}],
+          })
+          assert json.loads(reply)['choices']
+          assert json.loads(request('/v1/responses', api, {'model': model, 'input': 'Hello'}))['output']
+          assert json.loads(request('/admin/accounts/drafts', admin, {'label': 'release-fixture'},
+                                    expected=201))['account']['status'] == 'pending'
+          PY
+      - name: Exercise rollback using the retained data snapshot
+        run: |
+          docker rm --force muse2api-ci
+          docker run --detach --name muse2api-ci --publish 127.0.0.1:18610:18610 \
+            --mount type=volume,source=muse2api-previous-data,target=/app/data \
+            --env MUSE2API_DRIVER=mock --env MUSE2API_API_KEY=ci-test-api \
+            --env MUSE2API_ADMIN_KEY=ci-test-admin muse2api:previous
+          curl --fail --retry 20 --retry-connrefused --retry-delay 1 http://127.0.0.1:18610/healthz
+          admin_header='Authorization: Bearer ci-test-admin'
+          curl --fail -H "$admin_header" http://127.0.0.1:18610/admin/accounts |
+            jq -e '[.data[].label] == ["rollback-fixture"]'
+      - if: failure()
+        run: docker logs muse2api-ci || true
+      - if: always()
+        run: |
+          docker rm --force muse2api-ci || true
+          docker volume rm muse2api-ci-data muse2api-previous-data || true

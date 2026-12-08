@@ -91,6 +91,7 @@ class WakeTiming(NamedTuple):
 async def renew_session(
     cookies: dict[str, str],
     *,
+    proxy: str | None = None,
     wake_vm: bool = True,
     timeout: float = 15.0,
     confirm_s: float | None = None,
@@ -100,6 +101,11 @@ async def renew_session(
 ) -> SessionInfo:
     """Hit the session endpoint, which rotates short-lived cookies via Set-Cookie,
     and optionally wake the account's cloud workspace so the first request is fast.
+
+    ``proxy`` is the account's own egress. When given, the environment's
+    ``http_proxy``/``https_proxy`` are ignored (``trust_env=False``) so an account can
+    never be rerouted by a stray shell variable; when omitted the previous behaviour
+    is kept for callers without a proxy pool.
 
     After the wake request, whatever it answered, the session endpoint is polled
     until it reports the VM ``RUNNING`` or ``confirm_s`` (default
@@ -116,7 +122,9 @@ async def renew_session(
     }
     jar = dict(cookies)
     expires: dict[str, int] = {}
-    async with httpx.AsyncClient(timeout=timeout, headers=headers) as client:
+    async with httpx.AsyncClient(
+        timeout=timeout, headers=headers, proxy=proxy, trust_env=proxy is None,
+    ) as client:
         resp = await client.get(SESSION_API, headers={"Cookie": cookie_header(jar)})
         if resp.status_code in (401, 403):
             message = f"session rejected by upstream (HTTP {resp.status_code})"

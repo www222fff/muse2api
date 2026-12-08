@@ -5,6 +5,7 @@ lists, no real browser."""
 import os
 import socket
 import subprocess
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -205,7 +206,8 @@ def test_failure_message_exit_21_without_a_holder_prints_manual_steps(tmp_path):
     message = proc._failure_message(["chrome"])
     assert "no holder was identified" in message
     assert "3 chrome.exe" in message
-    assert "lsof -i :18610" in message  # POSIX steps on this platform
+    expected_command = "netstat -ano" if sys.platform == "win32" else "lsof -i :18610"
+    assert expected_command in message
     assert "browser-profile" in message
 
 

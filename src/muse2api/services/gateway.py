@@ -12,7 +12,7 @@ from typing import Any, TypeVar, cast
 from ..accounts.model import Account
 from ..accounts.pool import AccountPool, Lease
 from ..drivers.base import ChatRequest, ImageRequest, MediaResult, MuseDriver, VideoRequest
-from ..errors import UpstreamError
+from ..errors import UpstreamAuthError, UpstreamError
 from .request_log import note_account
 
 log = logging.getLogger(__name__)
@@ -106,8 +106,10 @@ class Gateway:
                     tried.append(lease.account.id)
                     # Once text reached the client we cannot transparently switch accounts.
                     if emitted or not self._should_retry(exc, attempt, tried):
+                        if isinstance(exc, UpstreamAuthError):
+                            raise UpstreamAuthError("Upstream rejected the account session") from None
                         raise
-                    log.warning("chat failed on %s (%s), failing over", lease.account.id, exc)
+                    log.warning("chat failed on %s (%s), failing over", lease.account.id, exc.code)
                     continue
                 return
 
@@ -127,8 +129,10 @@ class Gateway:
                     lease.fail(exc)
                     tried.append(lease.account.id)
                     if not self._should_retry(exc, attempt, tried, kind):
+                        if isinstance(exc, UpstreamAuthError):
+                            raise UpstreamAuthError("Upstream rejected the account session") from None
                         raise
-                    log.warning("call failed on %s (%s), failing over", lease.account.id, exc)
+                    log.warning("call failed on %s (%s), failing over", lease.account.id, exc.code)
         message = "unreachable"
         raise AssertionError(message)
 

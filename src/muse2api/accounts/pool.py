@@ -16,11 +16,18 @@ import time
 import types
 from collections import defaultdict
 from collections.abc import AsyncGenerator, AsyncIterator, Callable, Iterable
-from contextlib import AbstractAsyncContextManager
+from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from functools import wraps
 from typing import Any, Protocol, TypeVar, cast
 
-from ..errors import NoAccountAvailable, UpstreamAuthError, UpstreamQuotaError, UpstreamTimeout
+from ..errors import (
+    AccountConflict,
+    NoAccountAvailable,
+    NotFound,
+    UpstreamAuthError,
+    UpstreamQuotaError,
+    UpstreamTimeout,
+)
 from .model import Account, AccountStatus
 from .store import AccountStore
 
@@ -187,14 +194,17 @@ class AccountPool:
         max_concurrency: int = 1,
         cooldown: float = 120.0,
         acquire_timeout: float = 60.0,
+        can_serve: Callable[[Account], bool] | None = None,
     ) -> None:
         self.store = store
         self.strategy: Strategy = STRATEGIES[strategy]()
         self.max_concurrency = max(1, max_concurrency)
         self.cooldown = cooldown
         self.acquire_timeout = acquire_timeout
+        self._can_serve = can_serve
         self._accounts: dict[str, Account] = {}
         self._inflight: dict[str, int] = defaultdict(int)
+        self._maintenance: set[str] = set()
         self._cond = asyncio.Condition()
 
     # ---- lifecycle / CRUD ----
@@ -220,17 +230,39 @@ class AccountPool:
 
     async def remove(self, account_id: str) -> bool:
         async with self._cond:
+            if account_id in self._maintenance:
+                raise AccountConflict("Account maintenance is in progress")
             removed = self._accounts.pop(account_id, None) is not None
         if removed:
             await self.persist()
         return removed
 
+    @asynccontextmanager
+    async def maintain(self, account_id: str, *, idle: bool = True) -> AsyncIterator[Account]:
+        """Reserve an account for a management operation."""
+        async with self._cond:
+            account = self.get(account_id)
+            if account is None:
+                raise NotFound(f"account '{account_id}' not found")
+            if account_id in self._maintenance or (idle and self._inflight.get(account_id)):
+                raise AccountConflict("Account is busy. Try again when it is idle")
+            self._maintenance.add(account_id)
+        try:
+            yield account
+        finally:
+            async with self._cond:
+                self._maintenance.remove(account_id)
+                self._cond.notify_all()
+
     def stats(self) -> dict[str, int]:
         now = time.time()
         return {
             "total": len(self._accounts),
-            "available": sum(1 for a in self._accounts.values() if a.is_available(now)),
+            "available": sum(1 for a in self._accounts.values()
+                             if self.eligible(a) and a.is_available(now)),
             "invalid": sum(1 for a in self._accounts.values() if a.status == AccountStatus.INVALID),
+            "pending": sum(1 for a in self._accounts.values() if a.enabled and a.status in
+                           (AccountStatus.PENDING, AccountStatus.INVALID)),
             "inflight": sum(self._inflight.values()),
         }
 
@@ -241,8 +273,7 @@ class AccountPool:
         altogether, so then everyone gets tried again."""
         if kind is None:
             return set()
-        usable = [a for a in self._accounts.values()
-                  if a.enabled and a.status != AccountStatus.INVALID]
+        usable = [a for a in self._accounts.values() if self.eligible(a)]
         blocked = {a.id for a in usable if _kind_blocked_until(a, kind) > now}
         return set() if len(blocked) == len(usable) else blocked
 
@@ -257,12 +288,12 @@ class AccountPool:
         busy = False
         back_at: float | None = None
         for acc in self._accounts.values():
-            if acc.id in excluded or not acc.enabled or acc.status == AccountStatus.INVALID:
+            if acc.id in excluded or not self.eligible(acc):
                 continue
             if not acc.is_available(now):  # cooling down
                 back_at = acc.cooldown_until if back_at is None else min(back_at, acc.cooldown_until)
                 continue
-            if self._inflight[acc.id] >= self.max_concurrency:
+            if acc.id in self._maintenance or self._inflight[acc.id] >= self.max_concurrency:
                 busy = True
                 continue
             free.append(acc)
@@ -272,8 +303,11 @@ class AccountPool:
         """Whether an enabled, valid account exists outside ``exclude`` (busy or cooling counts)
         that is not blocked for ``kind``."""
         excluded = set(exclude) | self._kind_blocked(kind, time.time())
-        return any(a.id not in excluded and a.enabled and a.status != AccountStatus.INVALID
+        return any(a.id not in excluded and self.eligible(a)
                    for a in self._accounts.values())
+
+    def eligible(self, account: Account) -> bool:
+        return account.is_schedulable and (self._can_serve is None or self._can_serve(account))
 
     def _reserve(self, free: list[Account], hint: str | None) -> Account:
         acc = self.strategy.choose(free, hint)
@@ -328,15 +362,19 @@ class AccountPool:
     def _apply_result(self, acc: Account, error: BaseException | None) -> None:
         if error is None:
             acc.success_count += 1
-            acc.last_error = None
-            if acc.status == AccountStatus.COOLING:
-                acc.status = AccountStatus.ACTIVE
+            if acc.status not in (AccountStatus.INVALID, AccountStatus.PENDING):
+                acc.last_error = None
+                if acc.status == AccountStatus.COOLING and acc.cooldown_until <= time.time():
+                    acc.status = AccountStatus.ACTIVE
             return
         acc.fail_count += 1
-        acc.last_error = str(error)[:500]
+        if acc.status in (AccountStatus.INVALID, AccountStatus.PENDING):
+            return
+        acc.last_error = getattr(error, "code", "request_failed")
         if isinstance(error, UpstreamAuthError):
             acc.status = AccountStatus.INVALID
-            log.warning("account %s marked invalid: %s", acc.id, error)
+            acc.session_checked_at = time.time()
+            log.warning("account %s: %s", acc.id, error.code)
         elif isinstance(error, UpstreamQuotaError):
             acc.status = AccountStatus.COOLING
             acc.cooldown_until = time.time() + max(self.cooldown, 3600)

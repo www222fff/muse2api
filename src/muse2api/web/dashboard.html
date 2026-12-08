@@ -1,11 +1,11 @@
 <!doctype html>
-<html lang="en">
+<html lang="zh-CN">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="referrer" content="no-referrer">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 32 32%22%3E%3Crect width=%2232%22 height=%2232%22 rx=%228%22 fill=%22%230b6b61%22/%3E%3C/svg%3E">
-<title>muse2api dashboard</title>
+<title>muse2api 控制台</title>
 <script>
   // Apply the saved theme before first paint.
   try { const t = localStorage.getItem("muse2api.theme"); if (t === "light" || t === "dark") document.documentElement.dataset.theme = t; } catch {}
@@ -224,7 +224,7 @@ tr.builtin td:first-child b { font-family: var(--mono); font-size: 12.5px; }
 .acc-top .name { font-weight: 650; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .acc-top .id { color: var(--muted); font-family: var(--mono); font-size: 11.5px; }
 .acc-top .grow { flex: 1; min-width: 0; }
-.metrics { display: grid; grid-template-columns: repeat(3, 1fr); padding: 2px 14px 10px 16px; gap: 6px; }
+.metrics { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); padding: 2px 14px 10px 16px; gap: 6px; }
 .metrics div { min-width: 0; }
 .metrics dt { color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: .05em; font-weight: 600; }
 .metrics dd { margin: 1px 0 0; font-family: var(--mono); font-size: 13px; font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -257,6 +257,20 @@ tr.builtin td:first-child b { font-family: var(--mono); font-size: 12.5px; }
 .switch input:checked + span { background: var(--ok); }
 .switch input:checked + span::after { transform: translateX(14px); }
 .switch input:focus-visible + span { outline: 2px solid var(--accent); outline-offset: 1px; }
+
+/* ---------- proxy pool & login tasks ---------- */
+.acc-env { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 5px 10px; align-items: start; padding: 0 14px 10px 16px; font-size: 12px; }
+.acc-env .lbl { color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: .05em; font-weight: 600; padding-top: 2px; }
+.acc-env .grow { display: flex; align-items: center; gap: 6px; min-width: 0; flex-wrap: wrap; }
+.acc-env select { max-width: 100%; padding: 3px 7px; font-size: 12.5px; }
+.acc-env .addr { font-family: var(--mono); font-size: 12px; max-width: 190px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.acc-env .badge { justify-self: start; }
+.login-dispatch { display: inline-flex; align-items: center; gap: 4px; }
+.login-dispatch select { padding: 2px 6px; font-size: 12.5px; }
+.shot { display: block; width: 100%; max-height: 66vh; object-fit: contain; background: var(--panel-2); border: 1px solid var(--border); border-radius: 8px; }
+.issues { margin: 0; padding-left: 18px; font-size: 12.5px; color: var(--muted); max-height: 200px; overflow: auto; }
+.issues li { margin: 2px 0; overflow-wrap: anywhere; }
+.bulk-import .row { margin-top: 8px; }
 
 /* ---------- modal & toast ---------- */
 .overlay { position: fixed; inset: 0; background: rgba(8, 12, 14, .5); display: flex; align-items: center; justify-content: center; padding: 16px; z-index: 60; animation: fade .12s ease-out; }
@@ -342,51 +356,55 @@ dl.kv dd { margin: 0; overflow-wrap: anywhere; font-family: var(--mono); font-si
   <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 12a8 8 0 1 1-2.3-5.6M20 4v4.5h-4.5"/></symbol>
   <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></symbol>
   <symbol id="i-copy" viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></symbol>
+  <symbol id="i-proxies" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M3.5 12h17M12 3.5c2.5 2.4 3.8 5.3 3.8 8.5s-1.3 6.1-3.8 8.5c-2.5-2.4-3.8-5.3-3.8-8.5S9.5 5.9 12 3.5Z"/></symbol>
+  <symbol id="i-logins" viewBox="0 0 24 24"><path d="M10 4H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h5"/><path d="M14 8l4 4-4 4M18 12H9"/></symbol>
 </svg>
 
 <!-- login screen -->
 <div class="login" id="login" hidden>
   <div class="login-card">
-    <div class="wordmark"><span class="glyph">m2a</span><span>muse2api<small>Admin console</small></span></div>
-    <h1>Sign in</h1>
-    <p>Enter the admin key. If <span class="mono">MUSE2API_ADMIN_KEY</span> is not set, it is the API key in <span class="mono">data/api_key</span> next to the server. This browser remembers it in local storage after you sign in.</p>
+    <div class="wordmark"><span class="glyph">m2a</span><span>muse2api<small>管理控制台</small></span></div>
+    <h1>登录</h1>
+    <p>请输入管理密钥。若未配置 <span class="mono">MUSE2API_ADMIN_KEY</span>，请使用服务器上 <span class="mono">data/api_key</span> 中的 API 密钥。登录后，密钥会保存在当前浏览器中。</p>
     <form id="login-form" autocomplete="on">
       <input type="text" name="username" value="admin" autocomplete="username" hidden>
-      <label class="f">Admin key<input type="password" id="login-key" autocomplete="current-password" required></label>
+      <label class="f">管理密钥<input type="password" id="login-key" autocomplete="current-password" required></label>
       <div class="errbox" id="login-err" hidden></div>
-      <button class="btn primary" type="submit" id="login-btn">Sign in</button>
+      <button class="btn primary" type="submit" id="login-btn">登录</button>
     </form>
   </div>
 </div>
 
 <div class="app" id="app" hidden>
-  <aside class="side" id="side" aria-label="Navigation">
-    <div class="wordmark"><span class="glyph" aria-hidden="true">m2a</span><span>muse2api<small id="version">admin</small></span></div>
+  <aside class="side" id="side" aria-label="主导航">
+    <div class="wordmark"><span class="glyph" aria-hidden="true">m2a</span><span>muse2api<small id="version">控制台</small></span></div>
     <div class="health" id="health" role="status" aria-live="polite">
-      <span class="pulse" id="health-dot"></span><b id="health-text">Checking…</b><small id="health-sub">&nbsp;</small>
+      <span class="pulse" id="health-dot"></span><b id="health-text">检查中…</b><small id="health-sub">&nbsp;</small>
     </div>
     <nav>
-      <div class="navlabel">Manage</div>
-      <a href="#overview" data-page="overview"><svg class="i"><use href="#i-overview"/></svg>Overview</a>
-      <a href="#accounts" data-page="accounts"><svg class="i"><use href="#i-accounts"/></svg>Accounts<span class="count" id="nav-accounts"></span></a>
-      <a href="#keys" data-page="keys"><svg class="i"><use href="#i-keys"/></svg>API Keys<span class="count" id="nav-keys"></span></a>
-      <a href="#requests" data-page="requests"><svg class="i"><use href="#i-requests"/></svg>Requests</a>
+      <div class="navlabel">管理</div>
+      <a href="#overview" data-page="overview"><svg class="i"><use href="#i-overview"/></svg>运行总览</a>
+      <a href="#accounts" data-page="accounts"><svg class="i"><use href="#i-accounts"/></svg>账号池<span class="count" id="nav-accounts"></span></a>
+      <a href="#proxies" data-page="proxies"><svg class="i"><use href="#i-proxies"/></svg>代理池<span class="count" id="nav-proxies"></span></a>
+      <a href="#logins" data-page="logins"><svg class="i"><use href="#i-logins"/></svg>登录任务<span class="count" id="nav-logins"></span></a>
+      <a href="#keys" data-page="keys"><svg class="i"><use href="#i-keys"/></svg>API 密钥<span class="count" id="nav-keys"></span></a>
+      <a href="#requests" data-page="requests"><svg class="i"><use href="#i-requests"/></svg>请求日志</a>
     </nav>
     <div class="side-foot">
-      <div class="themes" role="group" aria-label="Theme">
-        <button type="button" data-theme="auto" title="Follow system" aria-label="Follow system"><svg class="i"><use href="#i-auto"/></svg></button>
-        <button type="button" data-theme="light" title="Light" aria-label="Light"><svg class="i"><use href="#i-sun"/></svg></button>
-        <button type="button" data-theme="dark" title="Dark" aria-label="Dark"><svg class="i"><use href="#i-moon"/></svg></button>
+      <div class="themes" role="group" aria-label="显示主题">
+        <button type="button" data-theme="auto" title="跟随系统" aria-label="跟随系统"><svg class="i"><use href="#i-auto"/></svg></button>
+        <button type="button" data-theme="light" title="浅色" aria-label="浅色"><svg class="i"><use href="#i-sun"/></svg></button>
+        <button type="button" data-theme="dark" title="深色" aria-label="深色"><svg class="i"><use href="#i-moon"/></svg></button>
       </div>
-      <button type="button" class="logout" id="signout"><svg class="i"><use href="#i-logout"/></svg>Sign out</button>
+      <button type="button" class="logout" id="signout"><svg class="i"><use href="#i-logout"/></svg>退出登录</button>
     </div>
   </aside>
   <div class="scrim" id="scrim"></div>
 
   <div class="shell">
     <header class="topbar">
-      <button type="button" class="burger" id="burger" aria-label="Open menu" aria-controls="side" aria-expanded="false"><svg class="i"><use href="#i-menu"/></svg></button>
-      <span class="title" id="top-title">Overview</span>
+      <button type="button" class="burger" id="burger" aria-label="打开菜单" aria-controls="side" aria-expanded="false"><svg class="i"><use href="#i-menu"/></svg></button>
+      <span class="title" id="top-title">运行总览</span>
       <span class="pulse" id="top-dot" aria-hidden="true"></span>
     </header>
 
@@ -394,50 +412,137 @@ dl.kv dd { margin: 0; overflow-wrap: anywhere; font-family: var(--mono); font-si
       <!-- overview -->
       <section class="page" id="page-overview" hidden>
         <div class="page-head">
-          <div class="grow"><h1>Overview</h1><div class="sub">Traffic on <span class="mono">/v1/*</span>, excluding task polls.</div></div>
+          <div class="grow"><h1>运行总览</h1><div class="sub">统计 <span class="mono">/v1/*</span> 的请求，不含任务轮询。</div></div>
           <div class="tools">
-            <div class="seg" id="window" role="group" aria-label="Time range">
-              <button type="button" data-w="1h" aria-pressed="false">1h</button>
-              <button type="button" data-w="24h" aria-pressed="true">24h</button>
-              <button type="button" data-w="7d" aria-pressed="false">7d</button>
+            <div class="seg" id="window" role="group" aria-label="时间范围">
+              <button type="button" data-w="1h" aria-pressed="false">1 小时</button>
+              <button type="button" data-w="24h" aria-pressed="true">24 小时</button>
+              <button type="button" data-w="7d" aria-pressed="false">7 天</button>
             </div>
-            <button class="btn" id="ov-refresh" type="button"><svg class="i"><use href="#i-refresh"/></svg>Refresh</button>
+            <button class="btn" id="ov-refresh" type="button"><svg class="i"><use href="#i-refresh"/></svg>刷新</button>
           </div>
         </div>
         <div class="tiles" id="tiles"></div>
-        <h2>Requests over time</h2>
+        <h2>请求趋势</h2>
         <div class="panel pad">
           <div id="chart"></div>
-          <div class="legend"><span><i style="background: var(--bar)"></i>Succeeded</span><span><i style="background: var(--bar-err)"></i>Errors (4xx/5xx or failed tasks)</span><span id="bucket-note"></span></div>
+          <div class="legend"><span><i style="background: var(--bar)"></i>成功</span><span><i style="background: var(--bar-err)"></i>错误（4xx、5xx 或任务失败）</span><span id="bucket-note"></span></div>
         </div>
         <div class="grid2" style="margin-top: 10px;">
-          <div class="panel"><div class="cardhead">Top API keys<a class="link" href="#keys">Manage keys</a></div><div class="list" id="ov-keys"></div></div>
-          <div class="panel"><div class="cardhead">Accounts<a class="link" href="#accounts">View all</a></div><div class="list" id="ov-accounts"></div></div>
-          <div class="panel"><div class="cardhead">Theo model</div><div class="list" id="ov-models"></div></div>
-          <div class="panel"><div class="cardhead">Theo status code</div><div class="list" id="ov-status"></div></div>
+          <div class="panel"><div class="cardhead">密钥用量排行<a class="link" href="#keys">管理密钥</a></div><div class="list" id="ov-keys"></div></div>
+          <div class="panel"><div class="cardhead">账号池<a class="link" href="#accounts">查看全部</a></div><div class="list" id="ov-accounts"></div></div>
+          <div class="panel"><div class="cardhead">按模型</div><div class="list" id="ov-models"></div></div>
+          <div class="panel"><div class="cardhead">按状态码</div><div class="list" id="ov-status"></div></div>
         </div>
       </section>
 
       <!-- accounts -->
       <section class="page" id="page-accounts" hidden>
         <div class="page-head">
-          <div class="grow"><h1>Accounts</h1><div class="sub">muse.ai accounts in the pool. An account that runs out of quota comes back when its cooldown ends.</div></div>
+          <div class="grow"><h1>账号池</h1><div class="sub">管理 Muse 账号。额度耗尽的账号将在冷却结束后恢复调度。</div></div>
           <div class="tools">
-            <button class="btn" id="acc-refresh" type="button"><svg class="i"><use href="#i-refresh"/></svg>Refresh</button>
-            <button class="btn" id="acc-ext-dl" type="button" title="Download the Chrome extension to import muse.ai cookies"><svg class="i" viewBox="0 0 24 24"><path d="M12 15l-4-4h3V4h2v7h3l-4 4z"/><path d="M5 18h14v2H5z"/></svg>Download extension</button>
-            <button class="btn" id="acc-bulk-toggle" type="button" title="Import many cookies at once">Bulk import</button>
+            <button class="btn" id="acc-refresh" type="button"><svg class="i"><use href="#i-refresh"/></svg>刷新</button>
+            <button class="btn" id="acc-draft" type="button">新增待授权账号</button>
+            <button class="btn" id="acc-ext-dl" type="button" title="下载导入 Muse 会话的 Chrome 扩展"><svg class="i" viewBox="0 0 24 24"><path d="M12 15l-4-4h3V4h2v7h3l-4 4z"/><path d="M5 18h14v2H5z"/></svg>下载扩展</button>
+            <button class="btn" id="acc-bulk-toggle" type="button" title="一次导入多个账号的 Cookie">批量导入</button>
           </div>
         </div>
         <div class="summary" id="acc-summary"></div>
+        <div class="filters">
+          <label for="acc-state">账号状态</label>
+          <select id="acc-state">
+            <option value="">全部状态</option>
+            <option value="pending">待授权</option>
+            <option value="active">可用</option>
+            <option value="cooling">冷却中</option>
+            <option value="invalid">会话失效</option>
+            <option value="disabled">已停用</option>
+          </select>
+        </div>
         <div class="cards" id="accounts"></div>
         <div class="bulk-import panel pad" id="bulk-import" hidden>
-          <h2 style="margin-top:0">Bulk cookie import</h2>
-          <p style="font-size:13px;color:var(--muted);margin:0 0 10px">Paste cookie strings here, one account per line, as <span class="mono">name | hatch_sess=...; hatch_gw=...;</span> or a bare cookie string. Sent to <span class="mono">/admin/accounts/import</span>.</p>
+          <h2 style="margin-top:0">批量导入 Cookie</h2>
+          <p style="font-size:13px;color:var(--muted);margin:0 0 10px">每行粘贴一个账号的 Cookie。可以使用 <span class="mono">名称 | hatch_sess=...; hatch_gw=...;</span> 格式，也可以直接粘贴 Cookie。提交接口为 <span class="mono">/admin/accounts/import</span>。</p>
           <textarea id="bulk-cookies" placeholder="acc-01 | hatch_sess=...; hatch_gw=...; hatch_vml=...&#10;acc-02 | hatch_sess=...; hatch_gw=...;"></textarea>
           <div style="display:flex;gap:8px;margin-top:8px;align-items:center">
-            <button class="btn primary" id="bulk-import-btn" type="button">Import</button>
-            <button class="btn ghost" id="bulk-cancel-btn" type="button">Close</button>
+            <button class="btn primary" id="bulk-import-btn" type="button">导入</button>
+            <button class="btn ghost" id="bulk-cancel-btn" type="button">关闭</button>
             <span id="bulk-result" class="result" hidden></span>
+          </div>
+        </div>
+      </section>
+
+      <!-- proxies -->
+      <section class="page" id="page-proxies" hidden>
+        <div class="page-head">
+          <div class="grow"><h1>代理池</h1><div class="sub">每个账号独占一个出口 IP。绑定健康代理后，账号的登录与请求都经该代理出网。</div></div>
+          <div class="tools">
+            <button class="btn" id="px-refresh" type="button"><svg class="i"><use href="#i-refresh"/></svg>刷新</button>
+            <button class="btn" id="px-check-all" type="button">全部检测</button>
+            <button class="btn" id="px-import" type="button">批量导入</button>
+            <button class="btn primary" id="px-new" type="button"><svg class="i"><use href="#i-plus"/></svg>新增代理</button>
+          </div>
+        </div>
+        <div class="tiles" id="px-tiles" style="margin-bottom: 12px;"></div>
+        <div class="panel">
+          <div class="tablewrap">
+            <table>
+              <thead><tr>
+                <th>名称</th><th>地址</th><th>协议</th><th>健康</th><th class="hide-sm">出口 IP</th>
+                <th>绑定账号</th><th class="num">优先级</th><th></th>
+              </tr></thead>
+              <tbody id="px-body"></tbody>
+            </table>
+          </div>
+        </div>
+        <p class="muted" style="font-size: 12px; margin: 8px 2px 0;">健康状态由后台定时探活；「全部检测」会立即探测并刷新出口 IP。密码不会下发到浏览器。</p>
+        <div class="bulk-import panel pad" id="px-import-panel" hidden>
+          <h2 style="margin-top:0">批量导入代理</h2>
+          <p style="font-size:13px;color:var(--muted);margin:0 0 10px">每行一个代理，支持 <span class="mono">scheme://user:pass@host:port</span> 或 <span class="mono">host:port</span>。先解析预览，确认后再写入代理池。</p>
+          <textarea id="px-import-text" placeholder="http://user:pass@1.2.3.4:8080&#10;socks5://5.6.7.8:1080"></textarea>
+          <div class="row">
+            <label class="chk"><input type="checkbox" id="px-import-bind" checked> 导入后自动绑定空闲账号（账号与代理数量 1:1 时）</label>
+            <label class="chk">重复的代理 <select id="px-import-conflict"><option value="skip">跳过</option><option value="update">更新</option></select></label>
+          </div>
+          <div class="row">
+            <button class="btn" id="px-preview-btn" type="button">解析预览</button>
+            <button class="btn primary" id="px-commit-btn" type="button" disabled>确认导入</button>
+            <button class="btn ghost" id="px-import-cancel" type="button">关闭</button>
+          </div>
+          <div id="px-import-result" style="margin-top:8px" hidden></div>
+        </div>
+      </section>
+
+      <!-- logins -->
+      <section class="page" id="page-logins" hidden>
+        <div class="page-head">
+          <div class="grow"><h1>登录任务</h1><div class="sub">请在账号专属 Ant Browser 窗口中完成登录与二次验证。</div></div>
+          <div class="tools">
+            <label class="chk"><input type="checkbox" id="lg-live" checked> 自动刷新</label>
+            <select id="lg-account" aria-label="账号"></select>
+            <button class="btn" id="lg-refresh" type="button"><svg class="i"><use href="#i-refresh"/></svg>刷新</button>
+          </div>
+        </div>
+        <div class="tiles" id="lg-tiles" style="margin-bottom: 12px;"></div>
+        <div class="panel">
+          <div class="tablewrap">
+            <table>
+              <thead><tr>
+                <th>任务 ID</th><th>账号</th><th>模式</th><th>状态</th><th>当前步骤</th>
+                <th class="hide-sm">开始时间</th><th class="num">耗时</th><th>错误</th><th></th>
+              </tr></thead>
+              <tbody id="lg-body"></tbody>
+            </table>
+          </div>
+        </div>
+        <p class="muted" style="font-size: 12px; margin: 8px 2px 0;">任务等待操作时可查看截图，登录完成后可在「账号池」查看会话状态。</p>
+        <h2>历史导入记录</h2>
+        <div class="panel">
+          <div class="tablewrap">
+            <table>
+              <thead><tr><th>账号</th><th>邮箱</th><th>密码</th><th>TOTP</th><th>来源</th></tr></thead>
+              <tbody id="cred-body"></tbody>
+            </table>
           </div>
         </div>
       </section>
@@ -445,57 +550,57 @@ dl.kv dd { margin: 0; overflow-wrap: anywhere; font-family: var(--mono); font-si
       <!-- keys -->
       <section class="page" id="page-keys" hidden>
         <div class="page-head">
-          <div class="grow"><h1>API Keys</h1><div class="sub">Keys clients use for <span class="mono">/v1/*</span>. The server stores only a hash — the key is shown once, when it is issued.</div></div>
-          <div class="tools"><button class="btn primary big" id="key-new" type="button"><svg class="i"><use href="#i-plus"/></svg>Issue API key</button></div>
+          <div class="grow"><h1>API 密钥</h1><div class="sub">用于访问 <span class="mono">/v1/*</span> 的客户端密钥。服务器只保存哈希，完整密钥仅在创建时显示一次。</div></div>
+          <div class="tools"><button class="btn primary big" id="key-new" type="button"><svg class="i"><use href="#i-plus"/></svg>创建 API 密钥</button></div>
         </div>
         <div class="tiles" id="key-tiles" style="margin-bottom: 12px;"></div>
         <div class="panel">
           <div class="tablewrap">
             <table class="resp">
               <thead><tr>
-                <th>Name</th><th class="hide-sm">Key</th><th>Status</th><th class="num">Total</th><th class="num">24h</th><th class="num">Errors 24h</th><th>Last request</th><th class="hide-sm">Created</th><th></th>
+                <th>名称</th><th class="hide-sm">密钥</th><th>状态</th><th class="num">累计请求</th><th class="num">24 小时</th><th class="num">24 小时错误</th><th>最近请求</th><th class="hide-sm">创建时间</th><th></th>
               </tr></thead>
               <tbody id="keys-body"></tbody>
             </table>
           </div>
         </div>
-        <p class="muted" style="font-size: 12px; margin: 8px 2px 0;">Figures come from the request log (kept for the configured retention period) and exclude polls. Click a row to see that key's requests.</p>
+        <p class="muted" style="font-size: 12px; margin: 8px 2px 0;">统计取自保留期内的请求日志，不含任务轮询。点击一行可查看该密钥的请求。</p>
       </section>
 
       <!-- requests -->
       <section class="page" id="page-requests" hidden>
         <div class="page-head">
-          <div class="grow"><h1>Requests</h1><div class="sub">A log of each request to <span class="mono">/v1/*</span>. Click a row for details.</div></div>
-          <div class="tools"><label class="chk"><input type="checkbox" id="f-live" checked> <span class="livedot on" id="live-dot"></span> Auto refresh</label></div>
+          <div class="grow"><h1>请求日志</h1><div class="sub">记录 <span class="mono">/v1/*</span> 的每次请求。点击一行查看详情。</div></div>
+          <div class="tools"><label class="chk"><input type="checkbox" id="f-live" checked> <span class="livedot on" id="live-dot"></span> 自动刷新</label></div>
         </div>
         <div class="filters">
-          <select id="f-key" aria-label="Key"></select>
-          <select id="f-account" aria-label="Account"></select>
-          <select id="f-status" aria-label="Status">
-            <option value="">Any status</option>
+          <select id="f-key" aria-label="密钥"></select>
+          <select id="f-account" aria-label="账号"></select>
+          <select id="f-status" aria-label="状态">
+            <option value="">全部状态</option>
             <option value="2xx">2xx</option>
             <option value="4xx">4xx</option>
             <option value="5xx">5xx</option>
-            <option value="failed">Errors (including failed tasks)</option>
+            <option value="failed">错误（含失败任务）</option>
           </select>
-          <input type="text" id="f-path" placeholder="Path, e.g. /v1/chat" aria-label="Path prefix">
-          <label class="chk"><input type="checkbox" id="f-polls" checked> Hide polls</label>
+          <input type="text" id="f-path" placeholder="例如 /v1/chat" aria-label="路径前缀">
+          <label class="chk"><input type="checkbox" id="f-polls" checked> 隐藏轮询</label>
           <span id="f-chips" class="row"></span>
         </div>
         <div class="panel">
           <div class="tablewrap">
             <table>
               <thead><tr>
-                <th>Time</th><th>Method</th><th>Path</th><th class="hide-sm">Model</th><th>Key</th>
-                <th class="hide-sm">Account</th><th class="num">Status</th><th class="num">Latency</th><th class="hide-sm">Client</th>
+                <th>时间</th><th>方法</th><th>路径</th><th class="hide-sm">模型</th><th>密钥</th>
+                <th class="hide-sm">账号</th><th class="num">状态</th><th class="num">耗时</th><th class="hide-sm">客户端</th>
               </tr></thead>
               <tbody id="req-body"></tbody>
             </table>
           </div>
           <div class="pager">
             <span id="req-range"></span>
-            <button class="btn sm" id="req-prev" type="button">Newer</button>
-            <button class="btn sm" id="req-next" type="button">Older</button>
+            <button class="btn sm" id="req-prev" type="button">较新</button>
+            <button class="btn sm" id="req-next" type="button">较早</button>
           </div>
         </div>
       </section>
@@ -518,10 +623,14 @@ dl.kv dd { margin: 0; overflow-wrap: anywhere; font-family: var(--mono); font-si
   const STORE = "muse2api.adminKey";
   const $ = (sel, root = document) => root.querySelector(sel);
   const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
-  const PAGES = {overview: "Overview", accounts: "Accounts", keys: "API Keys", requests: "Requests"};
+  const PAGES = {overview: "运行总览", accounts: "账号池", proxies: "代理池", logins: "登录任务",
+                 keys: "API 密钥", requests: "请求日志"};
   const state = {
     page: "overview", window: "24h", offset: 0, limit: 50,
     accounts: [], keys: [], builtin: [], capabilities: {}, timer: null, modalOpen: false,
+    proxies: [], proxyStats: {}, proxiesAt: 0,
+    logins: [], loginsAt: 0, credentials: [],
+    loginTimer: null, loginBusy: false,
   };
 
   // ---- helpers ----
@@ -534,18 +643,25 @@ dl.kv dd { margin: 0; overflow-wrap: anywhere; font-family: var(--mono); font-si
   const getKey = () => store.get(STORE);
   const setKey = (k) => store.set(STORE, k);
   const now = () => Date.now() / 1000;
-  const fmtNum = (n) => n == null ? "–" : Number(n).toLocaleString("en-US");
+  const fmtNum = (n) => n == null ? "–" : Number(n).toLocaleString("zh-CN");
   const fmtMs = (ms) => ms == null ? "–" : ms < 1000 ? `${ms} ms` : `${(ms / 1000).toFixed(ms < 10000 ? 2 : 1)} s`;
+  const fmtElapsed = (sec) => {
+    sec = Math.max(0, Math.round(sec));
+    if (sec < 60) return `${sec} 秒`;
+    const m = Math.floor(sec / 60);
+    if (m < 60) return `${m} 分 ${String(sec % 60).padStart(2, "0")} 秒`;
+    return `${Math.floor(m / 60)} 小时 ${m % 60} 分`;
+  };
   const fmtPct = (r) => `${(r * 100).toFixed(r && r < 0.1 ? 2 : 1)}%`;
   const icon = (name) => `<svg class="i"><use href="#i-${name}"/></svg>`;
   function ago(ts) {
-    if (!ts) return "never used";
+    if (!ts) return "尚未使用";
     const s = Math.max(0, now() - ts);
-    if (s < 10) return "just now";
-    if (s < 60) return `${Math.floor(s)}s ago`;
-    if (s < 3600) return `${Math.floor(s / 60)}m ago`;
-    if (s < 86400) return `${Math.floor(s / 3600)}h ago`;
-    return `${Math.floor(s / 86400)}d ago`;
+    if (s < 10) return "刚刚";
+    if (s < 60) return `${Math.floor(s)} 秒前`;
+    if (s < 3600) return `${Math.floor(s / 60)} 分钟前`;
+    if (s < 86400) return `${Math.floor(s / 3600)} 小时前`;
+    return `${Math.floor(s / 86400)} 天前`;
   }
   function countdown(sec) {
     sec = Math.max(0, Math.ceil(sec));
@@ -556,20 +672,20 @@ dl.kv dd { margin: 0; overflow-wrap: anywhere; font-family: var(--mono); font-si
   function clock(ts) {
     const d = new Date(ts * 1000);
     const today = new Date().toDateString() === d.toDateString();
-    return today ? d.toLocaleTimeString([], {hour12: false})
-      : d.toLocaleString([], {month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", hour12: false});
+    return today ? d.toLocaleTimeString("zh-CN", {hour12: false})
+      : d.toLocaleString("zh-CN", {month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", hour12: false});
   }
-  const fullTime = (ts) => ts ? new Date(ts * 1000).toLocaleString() : "–";
+  const fullTime = (ts) => ts ? new Date(ts * 1000).toLocaleString("zh-CN") : "–";
   function statusBadge(code) {
     const cls = code >= 500 ? "b-err" : code >= 400 ? "b-warn" : "b-ok";
     return `<span class="badge plain ${cls} mono">${esc(code)}</span>`;
   }
   // Async submits answer 200 at once; the task's own outcome is what the client got.
-  const TASK_BADGE = { succeeded: ["b-ok", "ok"], failed: ["b-err", "failed"],
-                       cancelled: ["b-mute", "cancelled"] };
+  const TASK_BADGE = { succeeded: ["b-ok", "成功"], failed: ["b-err", "失败"],
+                       cancelled: ["b-mute", "已取消"] };
   function taskBadge(r) {
     if (r.poll || !r.task_id) return "";
-    const [cls, txt] = TASK_BADGE[r.task_status] || ["b-info", "running"];
+    const [cls, txt] = TASK_BADGE[r.task_status] || ["b-info", "处理中"];
     return ` <span class="badge plain ${cls}">${esc(txt)}</span>`;
   }
   function accountLabel(id) {
@@ -578,7 +694,7 @@ dl.kv dd { margin: 0; overflow-wrap: anywhere; font-family: var(--mono); font-si
     return a && a.label ? a.label : id;
   }
   function keyLabel(id, fallback) {
-    if (!id) return fallback || "(unauthenticated)";
+    if (!id) return fallback || "（未认证）";
     const k = state.keys.find((x) => x.id === id);
     return k ? k.name : (fallback || id);
   }
@@ -592,22 +708,61 @@ dl.kv dd { margin: 0; overflow-wrap: anywhere; font-family: var(--mono); font-si
   }
 
   class AuthError extends Error {}
+  class ApiError extends Error {
+    constructor(message, code, status) {
+      super(message);
+      this.name = "ApiError";
+      this.code = code || "";
+      this.status = status;
+    }
+  }
+  // Backend messages for these codes are English; show the operator a Chinese sentence.
+  const API_MESSAGES = new Map([
+    ["login_requires_ant", "登录任务需要 Ant Browser 后端（MUSE2API_BROWSER_BACKEND=ant）。"],
+    ["interactive_login_required", "请在账号专属浏览器中完成登录。"],
+    ["proxy_unavailable", "该账号没有可用的出口代理，请先在代理池绑定健康代理。"],
+    ["proxy_pool_exhausted", "代理池没有空闲的健康代理，请先添加或检测代理。"],
+    ["proxy_conflict", "代理仍被账号绑定、已停用或名额已满，请先解绑或调整上限。"],
+    ["proxy_not_found", "代理不存在，可能已被删除。"],
+  ]);
+  function errorText(data, status) {
+    const err = data && typeof data.error === "object" ? data.error : null;
+    const detail = data && data.detail !== undefined ? data.detail : null;
+    const code = (err && err.code) || (detail && detail.code) || "";
+    const friendly = code && (API_MESSAGES.get(code) || accountErrors.get(code));
+    if (friendly) return friendly;
+    if (err && err.message) return err.message;
+    if (detail) {
+      if (typeof detail === "string") return detail;
+      const text = detail.message || detail.code;
+      if (text) return String(text);
+    }
+    return `HTTP ${status}`;
+  }
   async function api(path, opts = {}) {
     const headers = {Authorization: `Bearer ${getKey()}`};
     if (opts.body !== undefined) headers["Content-Type"] = "application/json";
     const res = await fetch(path, {method: opts.method || "GET", headers,
       body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined});
-    if (res.status === 401) throw new AuthError("unauthorized");
+    if (res.status === 401) throw new AuthError("未认证");
     const data = await res.json().catch(() => ({}));
-    if (!res.ok) throw new Error((data.error && data.error.message) || `HTTP ${res.status}`);
+    if (!res.ok) {
+      const code = (data.error && data.error.code) || (data.detail && data.detail.code) || "";
+      throw new ApiError(errorText(data, res.status), code, res.status);
+    }
     return data;
   }
   async function guarded(fn) {
     try { return await fn(); }
     catch (e) {
-      if (e instanceof AuthError) { setKey(""); stop(); showLogin("Admin key is invalid or has changed."); }
+      if (e instanceof AuthError) { setKey(""); stop(); showLogin("管理密钥无效或已更改。"); }
       else toast(e.message || String(e));
     }
+  }
+  // Like guarded(), but silent on ordinary failures (used by background polling).
+  async function quiet(fn) {
+    try { return await fn(); }
+    catch (e) { if (e instanceof AuthError) throw e; return null; }
   }
 
   // ---- theme ----
@@ -681,9 +836,9 @@ dl.kv dd { margin: 0; overflow-wrap: anywhere; font-family: var(--mono); font-si
       if (focus) focus.focus();
     });
   }
-  const confirmBox = (title, html, label = "Confirm", danger = true) => modal({
+  const confirmBox = (title, html, label = "确认", danger = true) => modal({
     title, body: html,
-    actions: [{label: "Cancel", value: null}, {label, value: true, primary: true, cls: danger ? "danger solid" : "primary"}],
+    actions: [{label: "取消", value: null}, {label, value: true, primary: true, cls: danger ? "danger solid" : "primary"}],
   });
 
   // ---- login ----
@@ -702,21 +857,21 @@ dl.kv dd { margin: 0; overflow-wrap: anywhere; font-family: var(--mono); font-si
     $("#login-btn").disabled = true;
     setKey(key);
     try { await api("/admin/status"); start(); }
-    catch (err) { setKey(""); showLogin(err instanceof AuthError ? "Admin key is incorrect." : err.message); }
+    catch (err) { setKey(""); showLogin(err instanceof AuthError ? "管理密钥错误。" : err.message); }
     finally { $("#login-btn").disabled = false; }
   });
 
   // ---- shared status / health ----
   function updateHealth(st, failed) {
-    let cls = "ok", text = "Healthy", sub = "";
-    if (failed) { cls = "err"; text = "Disconnected"; sub = "Could not reach /admin/status"; }
+    let cls = "ok", text = "运行正常", sub = "";
+    if (failed) { cls = "err"; text = "连接中断"; sub = "无法读取 /admin/status"; }
     else {
       const pool = st.accounts || {}, drv = st.driver || {};
-      sub = `${fmtNum(pool.available)}/${fmtNum(pool.total)} accounts ready`;
-      if (drv.ok === false) { cls = "err"; text = "Driver error"; sub = `driver ${drv.driver || ""}`; }
-      else if (!pool.total) { cls = "warn"; text = "No accounts"; }
-      else if (!pool.available) { cls = "warn"; text = "No account is ready"; }
-      else if (pool.available < pool.total) { text = "Healthy"; }
+      sub = `${fmtNum(pool.available)}/${fmtNum(pool.total)} 个账号可用`;
+      if (drv.ok === false) { cls = "err"; text = "驱动异常"; sub = `驱动 ${drv.driver || ""}`; }
+      else if (!pool.total) { cls = "warn"; text = "账号池为空"; sub = "业务未就绪，请先导入已授权会话。"; }
+      else if (!pool.available) { cls = "warn"; text = "暂无可用账号"; }
+      else if (pool.available < pool.total) { text = "运行正常"; }
     }
     for (const d of [$("#health-dot"), $("#top-dot")]) d.className = `pulse ${cls}`;
     $("#health-text").textContent = text;
@@ -738,20 +893,33 @@ dl.kv dd { margin: 0; overflow-wrap: anywhere; font-family: var(--mono); font-si
     const nav = $("#nav-accounts");
     nav.textContent = total ? (ready < total ? `${ready}/${total}` : total) : "";
     nav.classList.toggle("warn", ready < total);
-    nav.title = ready < total ? `${ready}/${total} accounts active` : "";
+    nav.title = ready < total ? `${ready}/${total} 个账号可用` : "";
     return st;
   }
 
   // ---- accounts ----
-  const isQuota = (a) => /quota|credit|out of (usage|messages)|limit reached|exhaust/i.test(a.last_error || "");
+  const accountErrors = new Map([
+    ["missing_session_cookies", "请导入包含必需 Cookie 的完整会话。"],
+    ["upstream_auth_failed", "待重新授权。请手动登录 Muse 后更新会话。"],
+    ["session_not_confirmed", "上游未确认会话。请检查登录状态后重新导入。"],
+    ["session_check_unavailable", "暂时无法校验会话，请稍后重试。"],
+    ["session_authorization_required", "请先更新已授权会话。"],
+    ["account_conflict", "当前状态不允许此操作，请检查账号状态后重试。"],
+    ["upstream_quota_exhausted", "额度已用尽，请等待冷却结束。"],
+    ["upstream_timeout", "上游请求超时。"],
+    ["upstream_error", "上游服务暂时异常。"],
+    ["upstream_refused", "上游未返回所请求的结果。"],
+    ["request_failed", "最近一次请求失败，请查看请求日志。"],
+  ]);
+  const accountOrder = {invalid: 0, pending: 1, cooling: 2, active: 3, disabled: 4};
   function accState(a, t) {
-    if (!a.enabled) return {key: "disabled", label: "disabled", cls: "mute", badge: "b-mute"};
-    if (a.status === "invalid") return {key: "invalid", label: "session error", cls: "err", badge: "b-err"};
+    if (!a.enabled) return {key: "disabled", label: "已停用", cls: "mute", badge: "b-mute"};
+    if (a.status === "invalid") return {key: "invalid", label: "会话失效", cls: "err", badge: "b-err"};
+    if (a.status === "pending") return {key: "pending", label: "待授权", cls: "warn", badge: "b-warn"};
     if (a.status === "cooling" && a.cooldown_until > t) {
-      return isQuota(a) ? {key: "quota", label: "out of quota", cls: "warn", badge: "b-warn"}
-        : {key: "cooling", label: "cooling down", cls: "info", badge: "b-info"};
+      return {key: "cooling", label: "冷却中", cls: "info", badge: "b-info"};
     }
-    return {key: "active", label: "active", cls: "ok", badge: "b-ok"};
+    return {key: "active", label: "可用", cls: "ok", badge: "b-ok"};
   }
 
   // ---- quota & expiry helpers ----
@@ -776,9 +944,9 @@ dl.kv dd { margin: 0; overflow-wrap: anywhere; font-family: var(--mono); font-si
       : "—";
     const agoStr = q.checked_at ? " · " + ago(q.checked_at) : "";
     const pctStr = pct != null ? ` · ${pct}%` : "";
-    return `<div class="quota-bar" title="Quota${plan ? ": " + plan : ""}${pct != null ? ", " + pct + "% used" : ""}${resetsAt ? ", reset: " + resetStr : ""}">
+    return `<div class="quota-bar" title="额度${plan ? ": " + plan : ""}${pct != null ? "，已用 " + pct + "%" : ""}${resetsAt ? "，重置时间 " + resetStr : ""}">
       <div class="qrail"><b class="${barCls}" style="width:${barW}%"></b></div>
-      <div class="qmeta"><span>${planStr}${pctStr}</span><span>reset ${resetStr}${agoStr}</span></div>
+      <div class="qmeta"><span>${planStr}${pctStr}</span><span>重置时间 ${resetStr}${agoStr}</span></div>
     </div>`;
   }
 
@@ -790,20 +958,56 @@ dl.kv dd { margin: 0; overflow-wrap: anywhere; font-family: var(--mono); font-si
     const left = ts - now();
     const days = left / 86400;
     let cls, txt;
-    if (left <= 0) { cls = "b-err"; txt = "Cookie expired"; }
-    else if (days < 1) { cls = "b-err"; txt = `Expires in ${Math.max(1, Math.floor(left / 3600))}h`; }
-    else if (days < 3) { cls = "b-warn"; txt = `${days.toFixed(1)}d left`; }
-    else { cls = "b-mute"; txt = `${Math.round(days)}d left`; }
-    return `<div class="cookie-exp" title="Cookie expires: ${esc(fullTime(ts))}">
+    if (left <= 0) { cls = "b-err"; txt = "Cookie 已过期"; }
+    else if (days < 1) { cls = "b-err"; txt = `剩余 ${Math.max(1, Math.floor(left / 3600))} 小时`; }
+    else if (days < 3) { cls = "b-warn"; txt = `${days.toFixed(1)} 天后过期`; }
+    else { cls = "b-mute"; txt = `${Math.round(days)} 天后过期`; }
+    return `<div class="cookie-exp" title="Cookie 过期时间 ${esc(fullTime(ts))}">
       <span class="badge plain ${cls}">${txt}</span>
-      <span>expires ${esc(clock(ts))}</span>
+      <span>过期时间 ${esc(clock(ts))}</span>
+    </div>`;
+  }
+
+  // ---- account environment: proxy binding + login state ----
+  const LOGIN_ENV = {
+    idle: ["b-mute", "空闲"], queued: ["b-info", "排队"], running: ["b-info", "登录中"],
+    launching: ["b-info", "登录中"], provisioning: ["b-info", "登录中"], capturing: ["b-info", "登录中"],
+    awaiting_2fa: ["b-warn", "等待人工"], awaiting_human: ["b-warn", "等待人工"],
+    done: ["b-ok", "已登录"], ok: ["b-ok", "已登录"], active: ["b-ok", "已登录"],
+    failed: ["b-err", "失败"], cancelled: ["b-mute", "已取消"],
+  };
+  function loginEnvBadge(a) {
+    const [cls, label] = LOGIN_ENV[a.login_state] || ["b-mute", a.login_state || "空闲"];
+    const title = a.login_error ? ` title="${esc(a.login_error)}"` : "";
+    return `<span class="badge plain ${cls}"${title}>${esc(label)}${a.login_error ? " ⚠" : ""}</span>`;
+  }
+  function proxySelect(a) {
+    const opts = [`<option value="">未绑定</option>`];
+    for (const p of state.proxies) {
+      const marks = [!p.enabled ? "已停用" : "", !p.is_healthy ? "异常" : ""].filter(Boolean).join("、");
+      opts.push(`<option value="${esc(p.id)}"${p.id === a.proxy_id ? " selected" : ""}>${esc(p.name || p.url)} · ${esc(p.url)}${marks ? `（${marks}）` : ""}</option>`);
+    }
+    return `<select data-act="bind-proxy" aria-label="绑定代理" title="为该账号选择独占出口代理">${opts.join("")}</select>`;
+  }
+  function envSection(a) {
+    const bound = state.proxies.find((p) => p.id === a.proxy_id);
+    // The select already reads 未绑定 when nothing is bound; only show an address when bound.
+    return `<div class="acc-env">
+      <span class="lbl">代理</span>
+      <span class="grow">${bound
+        ? `<span class="addr" title="${esc(bound.name || bound.url)}">${esc(bound.url)}</span>`
+        : ""}${proxySelect(a)}</span>
+      <span class="lbl">登录环境</span>${loginEnvBadge(a)}
     </div>`;
   }
 
   function accountCard(a) {
     const t = now(), s = accState(a, t);
-    const cooling = s.key === "quota" || s.key === "cooling";
+    const cooling = s.key === "cooling";
+    const awaitingSession = a.status === "pending" || a.status === "invalid";
     const name = a.label || a.id;
+    const guidance = accountErrors.get(a.last_error) || (a.last_error ? "请查看请求日志。" : "");
+    const shot = state.logins.find((x) => x.account_id === a.id && x.has_screenshot);
     return `<article class="panel acc s-${s.key}" data-id="${esc(a.id)}">
       <div class="acc-top">
         <div class="grow">
@@ -811,59 +1015,88 @@ dl.kv dd { margin: 0; overflow-wrap: anywhere; font-family: var(--mono); font-si
           <div class="id">${esc(a.id)}</div>
         </div>
         <span class="badge ${s.badge}">${esc(s.label)}</span>
-        <label class="switch" title="${a.enabled ? "Enabled — click to disable" : "Disabled — click to enable"}"><input type="checkbox" data-act="toggle" ${a.enabled ? "checked" : ""} aria-label="Enable account ${esc(name)}"><span></span></label>
+        <label class="switch" title="${a.enabled ? "已启用，点击停用" : "已停用，点击启用"}"><input type="checkbox" data-act="toggle" ${a.enabled ? "checked" : ""} aria-label="启用账号 ${esc(name)}"><span></span></label>
       </div>
       <dl class="metrics">
-        <div><dt>Succeeded</dt><dd>${fmtNum(a.success_count)}</dd></div>
-        <div><dt>Failed</dt><dd>${a.fail_count ? `<span class="f">${fmtNum(a.fail_count)}</span>` : "0"}</dd></div>
-        <div><dt>Last used</dt><dd title="${esc(fullTime(a.last_used_at))}" data-ago="${esc(a.last_used_at || 0)}">${esc(ago(a.last_used_at))}</dd></div>
+        <div><dt>成功</dt><dd>${fmtNum(a.success_count)}</dd></div>
+        <div><dt>失败</dt><dd>${a.fail_count ? `<span class="f">${fmtNum(a.fail_count)}</span>` : "0"}</dd></div>
+        <div><dt>最近使用</dt><dd title="${esc(fullTime(a.last_used_at))}" data-ago="${esc(a.last_used_at || 0)}">${esc(ago(a.last_used_at))}</dd></div>
+        <div><dt>最近检查</dt><dd title="${esc(fullTime(a.session_checked_at))}">${esc(a.session_checked_at ? clock(a.session_checked_at) : "尚未检查")}</dd></div>
       </dl>
       ${cooling ? `<div class="cooldown">
           <span class="t" data-until="${esc(a.cooldown_until)}">${esc(countdown(a.cooldown_until - t))}</span>
-          <span class="w"><b>${s.key === "quota" ? "Out of quota" : "Cooling down"}</b>Available again at ${esc(new Date(a.cooldown_until * 1000).toLocaleTimeString([], {hour12: false}))}</span>
+          <span class="w"><b>冷却中</b>预计恢复时间 ${esc(new Date(a.cooldown_until * 1000).toLocaleTimeString("zh-CN", {hour12: false}))}</span>
         </div>` : ""}
       ${quotaSection(a)}
       ${expirySection(a)}
-      ${a.meta && a.meta.vm_wake_ok != null ? `<div class="cookie-exp" title="VM wake: ${esc(a.meta.vm_state_after || "")}">
-        <span class="badge plain ${a.meta.vm_wake_ok ? "b-ok" : "b-err"}">VM ${a.meta.vm_wake_ok ? "running" : "wake failed"}</span>
+      ${envSection(a)}
+      ${a.meta && a.meta.vm_wake_ok != null ? `<div class="cookie-exp" title="虚拟机唤醒状态 ${esc(a.meta.vm_state_after || "")}">
+        <span class="badge plain ${a.meta.vm_wake_ok ? "b-ok" : "b-err"}">虚拟机${a.meta.vm_wake_ok ? "运行中" : "唤醒失败"}</span>
         ${a.meta.vm_state_after ? `<span>${esc(a.meta.vm_state_after)}</span>` : ""}
       </div>` : ""}
-      ${a.last_error ? `<div class="reason" title="last_error">${esc(a.last_error)}</div>` : ""}
+      ${guidance ? `<div class="reason">${esc(guidance)}</div>` : ""}
       <div class="acc-actions">
-        ${state.capabilities.renew_session ? `<button class="btn sm" type="button" data-act="renew">Renew</button>` : ""}
-        <button class="btn sm" type="button" data-act="reset" ${s.key === "active" && !a.last_error ? "disabled" : ""} title="Clear the cooldown and error, and mark the account active">Reset</button>
-        <button class="btn sm ghost" type="button" data-act="requests">Requests</button>
-        <button class="btn sm ghost" type="button" data-act="quota" title="Read the latest quota from the browser driver">Quota</button>
+        <button class="btn sm" type="button" data-act="replace-session">更新会话</button>
+        ${state.capabilities.renew_session && !awaitingSession ? `<button class="btn sm" type="button" data-act="renew">续期</button>` : ""}
+        <button class="btn sm" type="button" data-act="reset" ${awaitingSession || (s.key === "active" && !a.last_error) ? "disabled" : ""} title="清除冷却和错误，将账号设为可用">重置</button>
+        <button class="btn sm ghost" type="button" data-act="requests">请求日志</button>
+        <button class="btn sm ghost" type="button" data-act="quota" ${awaitingSession ? "disabled" : ""} title="通过浏览器驱动读取最新额度">额度</button>
+        <button class="btn sm" type="button" data-act="login">打开登录窗口</button>
+        <button class="btn sm" type="button" data-act="screenshot"${shot ? ` data-task="${esc(shot.id)}"` : " disabled"} title="查看该账号最近一次登录截图">截图</button>
         <span class="spacer"></span>
-        <button class="btn sm danger" type="button" data-act="delete">Delete</button>
+        <button class="btn sm danger" type="button" data-act="delete">删除</button>
       </div>
     </article>`;
   }
 
   function renderAccounts() {
-    const t = now(), counts = {active: 0, quota: 0, cooling: 0, invalid: 0, disabled: 0};
+    const t = now(), counts = {active: 0, pending: 0, cooling: 0, invalid: 0, disabled: 0};
     for (const a of state.accounts) counts[accState(a, t).key] += 1;
     const chip = (k, label, badge) => counts[k] ? `<span class="badge ${badge}">${label} <b>${counts[k]}</b></span>` : "";
     $("#acc-summary").innerHTML = state.accounts.length ? [
-      chip("active", "Active", "b-ok"), chip("quota", "Out of quota", "b-warn"), chip("cooling", "Cooling down", "b-info"),
-      chip("invalid", "Session error", "b-err"), chip("disabled", "Disabled", "b-mute"),
+      chip("active", "可用", "b-ok"), chip("pending", "待授权", "b-warn"), chip("cooling", "冷却中", "b-info"),
+      chip("invalid", "会话失效", "b-err"), chip("disabled", "已停用", "b-mute"),
     ].join("") : "";
     // Problems first, then by label.
-    const order = {quota: 0, invalid: 1, cooling: 2, active: 3, disabled: 4};
-    const list = [...state.accounts].sort((a, b) => (order[accState(a, t).key] - order[accState(b, t).key])
+    const filter = $("#acc-state").value;
+    const list = state.accounts.filter((a) => !filter || accState(a, t).key === filter);
+    list.sort((a, b) => (accountOrder[accState(a, t).key] - accountOrder[accState(b, t).key])
       || (a.label || a.id).localeCompare(b.label || b.id));
+    const empty = state.accounts.length ? "没有符合筛选条件的账号。" : "账号池为空。请先导入已授权会话。";
     $("#accounts").innerHTML = list.map(accountCard).join("")
-      || `<div class="panel empty">No accounts yet. Add one with <span class="mono">POST /admin/accounts</span> or a cookie import.</div>`;
+      || `<div class="panel empty">${empty}</div>`;
   }
-  async function loadAccountsPage() { await loadAccounts(); renderAccounts(); }
+  async function loadAccountsPage() {
+    await loadAccounts();
+    // Proxy labels and screenshot availability are needed by each card.
+    await Promise.all([quiet(ensureProxies), quiet(ensureLogins)]);
+    renderAccounts();
+  }
+  $("#acc-state").addEventListener("change", renderAccounts);
 
   $("#accounts").addEventListener("change", (e) => {
+    const sel = e.target.closest("select[data-act=bind-proxy]");
+    if (sel) {
+      const id = sel.closest("[data-id]").dataset.id;
+      guarded(async () => {
+        sel.disabled = true;
+        try {
+          await api(`/admin/accounts/${encodeURIComponent(id)}/proxy`, {method: "POST", body: {proxy_id: sel.value || null}});
+          toast(sel.value ? "代理已绑定" : "已解绑代理");
+        } finally {
+          sel.disabled = false;
+          await quiet(refreshProxies);
+          await quiet(loadAccountsPage);
+        }
+      });
+      return;
+    }
     const input = e.target.closest("input[data-act=toggle]");
     if (!input) return;
     const id = input.closest("[data-id]").dataset.id;
     guarded(async () => {
       await api(`/admin/accounts/${encodeURIComponent(id)}`, {method: "PATCH", body: {enabled: input.checked}});
-      toast(input.checked ? "Account enabled" : "Account disabled");
+      toast(input.checked ? "账号已启用" : "账号已停用");
       await loadAccountsPage();
     });
   });
@@ -873,7 +1106,38 @@ dl.kv dd { margin: 0; overflow-wrap: anywhere; font-family: var(--mono); font-si
     const id = btn.closest("[data-id]").dataset.id;
     const a = state.accounts.find((x) => x.id === id);
     const act = btn.dataset.act;
+    if (act === "login") {
+      return guarded(async () => {
+        btn.disabled = true;
+        try {
+          const res = await api(`/admin/accounts/${encodeURIComponent(id)}/login`, {method: "POST", body: {mode: "manual"}});
+          toast(`登录任务已派发：${res.task.id}`);
+        } finally {
+          btn.disabled = false;
+          await quiet(loadAccountsPage);
+        }
+      });
+    }
+    if (act === "screenshot") {
+      return guarded(() => openScreenshot(btn.dataset.task, a ? (a.label || a.id) : id));
+    }
     if (act === "requests") return go("requests", {account: id});
+    if (act === "replace-session") {
+      return guarded(async () => {
+        const cookies = await modal({
+          title: "更新已授权会话",
+          body: '<label class="f">请先手动登录 Muse，再粘贴该账号的 Cookie。<input type="password" id="session-import" autocomplete="off"></label>',
+          actions: [{label: "取消", value: null}, {label: "校验并保存", primary: true, cls: "primary",
+            collect: () => $("#session-import").value.trim(),
+            check: (value) => value ? "" : "请输入会话 Cookie。"}],
+        });
+        $("#modal-body").replaceChildren();
+        if (!cookies) return;
+        await api(`/admin/accounts/${encodeURIComponent(id)}`, {method: "PATCH", body: {cookies}});
+        toast("会话已验证并更新");
+        await loadAccountsPage();
+      });
+    }
     if (act === "quota") {
       btn.disabled = true;
       const origText = btn.textContent;
@@ -884,7 +1148,8 @@ dl.kv dd { margin: 0; overflow-wrap: anywhere; font-family: var(--mono); font-si
           const q = res.quota || {};
           const pct = q.weekly_used_pct != null ? q.weekly_used_pct
             : (q.messages_limit ? Math.round(q.messages_used / q.messages_limit * 100) : null);
-          toast(`Quota ${q.plan || "?"}: ${pct != null ? pct + "% used" : "—"}`);
+          const used = pct != null ? `已用 ${pct}%` : "暂无数据";
+          toast(`额度（${q.plan || "未知套餐"}）${used}`);
           await loadAccountsPage();
         } finally { btn.disabled = false; btn.textContent = origText; }
       });
@@ -894,29 +1159,44 @@ dl.kv dd { margin: 0; overflow-wrap: anywhere; font-family: var(--mono); font-si
       const path = `/admin/accounts/${encodeURIComponent(id)}`;
       if (act === "delete") {
         const name = a ? (a.label || a.id) : id;
-        if (!await confirmBox("Delete account?", `<p>Permanently delete <b>${esc(name)}</b> (<span class="mono">${esc(id)}</span>) from the pool, including stored cookies. Request history is kept.</p>`, "Delete account")) return;
+        if (!await confirmBox("删除账号？", `<p>将从账号池永久删除 <b>${esc(name)}</b>（<span class="mono">${esc(id)}</span>）及其 Cookie。请求记录仍会保留。</p>`, "删除账号")) return;
         await api(path, {method: "DELETE"});
-        toast("Account deleted");
+        toast("账号已删除");
       } else {
         btn.disabled = true;
         try {
           const res = await api(`${path}/${act}`, {method: "POST"});
-          if (act === "renew") toast(res.ok ? "Session renewed" : `Renewal failed: ${res.error || "unknown error"}`);
-          else toast("Account reset");
+          if (act === "renew") toast(res.ok ? "会话已续期" : accountErrors.get(res.error) || "续期失败。");
+          else toast("账号已重置");
         } finally { btn.disabled = false; }
       }
       await loadAccountsPage();
     });
   });
   $("#acc-refresh").addEventListener("click", () => guarded(loadAccountsPage));
+  $("#acc-draft").addEventListener("click", () => guarded(async () => {
+    const label = await modal({
+      title: "新增待授权账号",
+      body: '<label class="f">账号名称<input id="acc-draft-label" maxlength="120"></label>',
+      actions: [{label: "取消", value: null}, {
+        label: "新增", primary: true, cls: "primary",
+        collect: () => $("#acc-draft-label").value.trim(),
+        check: (value) => value ? null : "请输入账号名称",
+      }],
+    });
+    if (!label) return;
+    await api("/admin/accounts/drafts", {method: "POST", body: {label}});
+    toast("账号已新增，请绑定代理后打开登录窗口");
+    await loadAccountsPage();
+  }));
 
   $("#acc-ext-dl").addEventListener("click", () => guarded(async () => {
     const btn = $("#acc-ext-dl");
     btn.disabled = true;
     try {
       const res = await fetch("/admin/extension.zip", {headers: {Authorization: `Bearer ${getKey()}`}});
-      if (res.status === 404) { toast("This server does not include the extension"); return; }
-      if (!res.ok) { toast(`Failed to download the extension: HTTP ${res.status}`); return; }
+      if (res.status === 404) { toast("服务器未提供扩展"); return; }
+      if (!res.ok) { toast(`扩展下载失败，HTTP ${res.status}`); return; }
       const blob = await res.blob();
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
@@ -945,16 +1225,449 @@ dl.kv dd { margin: 0; overflow-wrap: anywhere; font-family: var(--mono); font-si
     const btn = $("#bulk-import-btn");
     btn.disabled = true;
     const result = $("#bulk-result");
-    result.textContent = "Importing…"; result.hidden = false; result.style.color = "var(--muted)";
+    result.textContent = "正在导入…"; result.hidden = false; result.style.color = "var(--muted)";
     try {
       const res = await api("/admin/accounts/import", {method: "POST", body: {accounts}});
       const ok = (res.data || []).filter((r) => r.ok).length;
       const fail = (res.data || []).filter((r) => !r.ok).length;
-      result.textContent = `✓ ${ok} account${ok === 1 ? "" : "s"} imported${fail ? ", " + fail + " failed" : ""}`;
+      result.textContent = `成功导入 ${ok} 个账号${fail ? `，${fail} 个失败` : ""}`;
       result.style.color = fail ? "var(--warn)" : "var(--ok)";
       await loadAccountsPage();
     } finally { btn.disabled = false; }
   }));
+
+  // ---- proxy pool ----
+  function updateProxyNav() {
+    const s = state.proxyStats || {};
+    const total = s.total != null ? s.total : state.proxies.length;
+    const healthy = s.healthy != null ? s.healthy : state.proxies.filter((p) => p.enabled && p.is_healthy).length;
+    const el = $("#nav-proxies");
+    el.textContent = total ? `${fmtNum(healthy)}/${fmtNum(total)}` : "";
+    el.classList.toggle("warn", (s.unhealthy || 0) > 0);
+    el.title = total ? `${fmtNum(healthy)}/${fmtNum(total)} 个代理可用` : "代理池为空";
+  }
+
+  async function refreshProxies() {
+    const res = await api("/admin/proxies");
+    state.proxies = res.data || [];
+    state.proxyStats = res.stats || {};
+    state.proxiesAt = now();
+    updateProxyNav();
+    return state.proxies;
+  }
+  async function ensureProxies(maxAge = 12) {
+    if (state.proxiesAt && now() - state.proxiesAt < maxAge) return state.proxies;
+    return refreshProxies();
+  }
+
+  function proxyHealthCell(p) {
+    if (!p.enabled) return `<span class="badge b-mute">已停用</span>`;
+    if (!p.last_check_at) return `<span class="badge b-warn">待检测</span>`;
+    const cls = p.is_healthy ? "b-ok" : "b-err";
+    const label = p.is_healthy ? "健康" : "异常";
+    const ms = p.latency_ms != null ? ` · ${Math.round(p.latency_ms)} ms` : "";
+    const title = [fullTime(p.last_check_at), p.last_error].filter(Boolean).join(" · ");
+    return `<span class="badge ${cls}" title="${esc(title)}">${label}${ms}</span>`;
+  }
+
+  function renderProxies() {
+    const s = state.proxyStats || {};
+    const list = state.proxies;
+    $("#px-tiles").innerHTML = [
+      tile("代理总数", fmtNum(s.total != null ? s.total : list.length),
+        `${fmtNum(list.filter((p) => p.enabled).length)} 个已启用`),
+      tile("健康", fmtNum(s.healthy != null ? s.healthy : list.filter((p) => p.enabled && p.is_healthy).length),
+        `${fmtNum(s.unhealthy || 0)} 个异常`, (s.unhealthy || 0) ? "warn" : ""),
+      tile("已绑定账号", fmtNum(s.bound_accounts || 0),
+        `${fmtNum(list.filter((p) => (p.account_ids || []).length).length)} 个代理有绑定`),
+      tile("空闲可用", fmtNum(s.free || 0), "可立即绑定", (s.free || 0) ? "" : "warn"),
+    ].join("");
+    $("#px-body").innerHTML = list.map((p) => {
+      const ids = p.account_ids || [];
+      const bound = ids.length
+        ? ids.map((id) => `<span class="badge plain b-mute" title="${esc(id)}">${esc(accountLabel(id))}</span>`).join(" ")
+        : `<span class="muted">未绑定</span>`;
+      return `<tr data-id="${esc(p.id)}">
+        <td><b>${esc(p.name || p.id)}</b><div class="sub mono">${esc(p.id)}</div></td>
+        <td class="mono" title="${esc(p.url)}">${esc(p.url)}</td>
+        <td><span class="badge plain b-info">${esc(p.protocol)}</span></td>
+        <td>${proxyHealthCell(p)}</td>
+        <td class="mono ${p.exit_ip ? "" : "zero"}">${esc(p.exit_ip || "–")}</td>
+        <td>${bound}</td>
+        <td class="num">${fmtNum(p.priority)}</td>
+        <td class="actions"><div class="row">
+          <button class="btn sm" type="button" data-act="check" title="立即探测该代理">检测</button>
+          <button class="btn sm" type="button" data-act="toggle">${p.enabled ? "停用" : "启用"}</button>
+          <button class="btn sm" type="button" data-act="edit">编辑</button>
+          <button class="btn sm danger" type="button" data-act="delete">删除</button>
+        </div></td>
+      </tr>`;
+    }).join("") || `<tr><td colspan="8" class="empty">代理池为空。点击「新增代理」或「批量导入」添加。</td></tr>`;
+  }
+
+  async function loadProxiesPage() {
+    // Account labels for the bound-account column come from the pool.
+    await Promise.all([refreshProxies(), quiet(loadAccounts)]);
+    renderProxies();
+  }
+
+  function numOr(value, fallback) {
+    const n = Math.round(Number(value));
+    return Number.isFinite(n) && n > 0 ? n : fallback;
+  }
+
+  function proxyForm(p) {
+    const editing = !!p;
+    return modal({
+      title: editing ? "编辑代理" : "新增代理",
+      body: `<label class="f">名称<input type="text" id="pf-name" maxlength="200" value="${esc(p ? p.name : "")}" placeholder="例如 香港-01" autocomplete="off"></label>
+        <label class="f">代理地址${editing
+          ? ` <span class="hint">当前 ${esc(p.url)}；留空表示不改，填写会覆盖主机、端口与凭据</span>`
+          : ` <span class="hint">scheme://user:pass@host:port 或 host:port</span>`}
+          <input type="text" id="pf-url" value="" placeholder="${editing ? "留空保持不变" : "http://user:pass@1.2.3.4:8080"}" autocomplete="off" spellcheck="false"></label>
+        ${editing ? `<label class="f">新密码 <span class="hint">留空表示不修改</span><input type="password" id="pf-pass" autocomplete="new-password"></label>` : ""}
+        <div class="row" style="align-items:flex-start">
+          <label class="f" style="flex:1">优先级 <span class="hint">越小越先使用</span><input type="text" inputmode="numeric" id="pf-priority" value="${esc(p ? p.priority : 100)}"></label>
+          <label class="f" style="flex:1">最大账号数 <span class="hint">1 = 独占</span><input type="text" inputmode="numeric" id="pf-max" value="${esc(p ? p.max_accounts : 1)}"></label>
+        </div>
+        <label class="f">标签 <span class="hint">逗号或空格分隔，可留空</span><input type="text" id="pf-tags" value="${esc(p ? (p.tags || []).join(", ") : "")}" autocomplete="off"></label>
+        ${editing ? `<label class="chk"><input type="checkbox" id="pf-enabled" ${p.enabled ? "checked" : ""}> 启用该代理</label>` : ""}`,
+      actions: [{label: "取消", value: null},
+        {label: editing ? "保存" : "创建", primary: true, cls: "primary",
+         collect: () => ({
+           name: $("#pf-name").value.trim(),
+           url: $("#pf-url").value.trim(),
+           password: editing ? $("#pf-pass").value : "",
+           priority: numOr($("#pf-priority").value, 100),
+           max_accounts: Math.max(1, numOr($("#pf-max").value, 1)),
+           tags: $("#pf-tags").value.split(/[,，\s]+/).filter(Boolean),
+           enabled: editing ? $("#pf-enabled").checked : true,
+         }),
+         check: (v) => (!editing && !v.url) ? "请输入代理地址。" : ""}],
+    });
+  }
+
+  async function createProxy() {
+    const form = await proxyForm(null);
+    if (!form) return;
+    await api("/admin/proxies", {method: "POST", body: {
+      name: form.name, url: form.url, priority: form.priority,
+      tags: form.tags, max_accounts: form.max_accounts}});
+    toast("代理已添加");
+    await loadProxiesPage();
+  }
+
+  async function editProxy(p) {
+    const form = await proxyForm(p);
+    if (!form) return;
+    const body = {name: form.name, priority: form.priority, max_accounts: form.max_accounts,
+      tags: form.tags, enabled: form.enabled};
+    if (form.url) body.url = form.url;
+    if (form.password) body.password = form.password;
+    await api(`/admin/proxies/${encodeURIComponent(p.id)}`, {method: "PATCH", body});
+    toast("代理已更新");
+    await loadProxiesPage();
+  }
+
+  async function deleteProxy(p) {
+    if (!p) return;
+    const ids = p.account_ids || [];
+    const ok = await confirmBox("删除代理？",
+      `<p>将删除 <b>${esc(p.name || p.id)}</b>（<span class="mono">${esc(p.url)}</span>）。</p>${ids.length
+        ? `<p class="warnbox">该代理仍绑定 ${ids.length} 个账号：${esc(ids.map((id) => accountLabel(id)).join("、"))}</p>`
+        : `<p class="muted">该操作不可撤销。</p>`}`, "删除代理");
+    if (!ok) return;
+    try {
+      const res = await api(`/admin/proxies/${encodeURIComponent(p.id)}`, {method: "DELETE"});
+      toast(`代理已删除${(res.unbound || []).length ? `，已解绑 ${res.unbound.length} 个账号` : ""}`);
+    } catch (e) {
+      if (!(e instanceof ApiError) || (e.status !== 409 && e.code !== "proxy_conflict")) throw e;
+      const force = await confirmBox("强制删除代理？",
+        `<p>代理仍被 ${ids.length || "若干"} 个账号绑定。继续会先解绑这些账号，再删除代理；账号将失去出口代理，需要重新绑定后才能登录或请求。</p>`,
+        "强制删除");
+      if (!force) return;
+      const res = await api(`/admin/proxies/${encodeURIComponent(p.id)}?force=true`, {method: "DELETE"});
+      toast(`代理已删除，已解绑 ${(res.unbound || []).length} 个账号`);
+    }
+    await loadProxiesPage();
+  }
+
+  async function toggleProxy(p) {
+    await api(`/admin/proxies/${encodeURIComponent(p.id)}`, {method: "PATCH", body: {enabled: !p.enabled}});
+    toast(p.enabled ? "代理已停用" : "代理已启用");
+    await loadProxiesPage();
+  }
+
+  async function checkProxies(ids) {
+    const res = await api("/admin/proxies/check", {method: "POST", body: {ids: ids || null, probe_ip: true}});
+    toast(`检测完成：${fmtNum(res.healthy)}/${fmtNum(res.checked)} 个健康`);
+    await loadProxiesPage();
+  }
+
+  $("#px-body").addEventListener("click", (e) => {
+    const btn = e.target.closest("button[data-act]");
+    if (!btn) return;
+    const id = btn.closest("[data-id]").dataset.id;
+    const p = state.proxies.find((x) => x.id === id);
+    if (!p) return;
+    guarded(async () => {
+      switch (btn.dataset.act) {
+        case "check": await checkProxies([p.id]); break;
+        case "toggle": await toggleProxy(p); break;
+        case "edit": await editProxy(p); break;
+        case "delete": await deleteProxy(p); break;
+      }
+    });
+  });
+  $("#px-new").addEventListener("click", () => guarded(createProxy));
+  $("#px-refresh").addEventListener("click", () => guarded(loadProxiesPage));
+  $("#px-check-all").addEventListener("click", () => guarded(async () => {
+    const btn = $("#px-check-all");
+    btn.disabled = true;
+    try { await checkProxies(null); } finally { btn.disabled = false; }
+  }));
+
+  // ---- paste import: preview, then commit ----
+  function showProxyImport(show) {
+    $("#px-import-panel").hidden = !show;
+    if (show) {
+      $("#px-import-text").value = "";
+      $("#px-import-result").hidden = true;
+      $("#px-commit-btn").disabled = true;
+      $("#px-import-text").focus();
+    }
+  }
+  $("#px-import").addEventListener("click", () => showProxyImport($("#px-import-panel").hidden));
+  $("#px-import-cancel").addEventListener("click", () => showProxyImport(false));
+  $("#px-import-text").addEventListener("input", () => {
+    $("#px-commit-btn").disabled = true;
+    $("#px-import-result").hidden = true;
+  });
+
+  function importResult(html) {
+    const el = $("#px-import-result");
+    el.hidden = false;
+    el.innerHTML = html;
+  }
+
+  $("#px-preview-btn").addEventListener("click", () => guarded(async () => {
+    const text = $("#px-import-text").value.trim();
+    if (!text) { toast("请先粘贴代理列表"); return; }
+    const res = await api("/admin/import/preview", {method: "POST", body: {kind: "proxy", text}});
+    const issues = res.issues || [];
+    const items = res.items || [];
+    importResult(`<div class="infobox">可导入 <b>${fmtNum(items.length)}</b> 个代理${issues.length
+      ? `，<b style="color:var(--warn)">${fmtNum(issues.length)}</b> 行无法解析` : ""}。</div>${issues.length
+      ? `<ul class="issues">${issues.map((i) => `<li>第 ${esc(i.line)} 行：${esc(i.reason)}${i.raw ? `（${esc(i.raw)}）` : ""}</li>`).join("")}</ul>`
+      : ""}`);
+    $("#px-commit-btn").disabled = !items.length;
+  }));
+
+  $("#px-commit-btn").addEventListener("click", () => guarded(async () => {
+    const text = $("#px-import-text").value.trim();
+    if (!text) return;
+    const btn = $("#px-commit-btn");
+    btn.disabled = true;
+    try {
+      const res = await api("/admin/proxies/import", {method: "POST", body: {
+        text, auto_bind: $("#px-import-bind").checked, on_conflict: $("#px-import-conflict").value}});
+      const errors = res.errors || [];
+      importResult(`<div class="infobox">新增 <b>${fmtNum(res.created)}</b>，跳过 ${fmtNum(res.skipped)}，更新 ${fmtNum(res.updated)}${res.bound
+        ? `，<b style="color:var(--ok)">自动绑定 ${fmtNum(res.bound)} 个账号</b>` : ""}${errors.length
+        ? `，<b style="color:var(--err)">${fmtNum(errors.length)}</b> 个失败` : ""}。</div>${errors.length
+        ? `<ul class="issues">${errors.map((i) => `<li>第 ${esc(i.line)} 行：${esc(i.reason)}</li>`).join("")}</ul>`
+        : ""}`);
+      toast(`批量导入完成：新增 ${res.created} 个代理`);
+      await loadProxiesPage();
+    } finally {
+      btn.disabled = false;
+    }
+  }));
+
+  // ---- screenshots: authenticated fetch -> object URL -> modal ----
+  async function openScreenshot(taskId, label) {
+    if (!taskId) { toast("该账号还没有登录截图"); return; }
+    const res = await fetch(`/admin/logins/${encodeURIComponent(taskId)}/screenshot`,
+      {headers: {Authorization: `Bearer ${getKey()}`}});
+    if (res.status === 401) throw new AuthError("未认证");
+    if (!res.ok) {
+      const data = await res.json().catch(() => ({}));
+      throw new ApiError(errorText(data, res.status), (data.error && data.error.code) || "", res.status);
+    }
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    try {
+      await modal({
+        title: `登录截图 · ${label || taskId}`, wide: true,
+        body: `<img class="shot" src="${url}" alt="登录截图">
+          <p class="muted" style="font-size:12px;margin:0">截图由服务器保存，读取需要鉴权；关闭后会释放本地对象 URL。</p>`,
+        actions: [{label: "关闭", value: null, primary: true, cls: "primary"}],
+      });
+    } finally {
+      URL.revokeObjectURL(url);
+    }
+  }
+
+  // ---- login tasks ----
+  const LOGIN_TASK_STATE = {
+    queued: ["b-info", "排队"], running: ["b-info", "登录中"], awaiting_human: ["b-warn", "等待人工"],
+    done: ["b-ok", "已登录"], failed: ["b-err", "失败"], cancelled: ["b-mute", "已取消"],
+  };
+  const LOGIN_MODE = {manual: "交互授权"};
+
+  async function refreshLogins(render = true) {
+    const res = await api("/admin/logins?limit=50");
+    state.logins = res.data || [];
+    state.loginsAt = now();
+    if (render) renderLogins();
+    return state.logins;
+  }
+  async function ensureLogins(maxAge = 12) {
+    if (state.loginsAt && now() - state.loginsAt < maxAge) return state.logins;
+    return refreshLogins(false);
+  }
+  function fillLoginAccounts() {
+    const sel = $("#lg-account"), val = sel.value;
+    sel.innerHTML = `<option value="">全部账号</option>`
+      + state.accounts.map((a) => `<option value="${esc(a.id)}">${esc(a.label || a.id)}</option>`).join("");
+    sel.value = state.accounts.some((a) => a.id === val) ? val : "";
+  }
+
+  let lastLoginRows = [];
+  function renderLogins() {
+    const t = now();
+    const rows = state.logins || [];
+    const count = (s) => rows.filter((r) => r.state === s).length;
+    const live = count("queued") + count("running");
+    $("#lg-tiles").innerHTML = [
+      tile("登录任务", fmtNum(rows.length), "最近 50 条"),
+      tile("排队 / 进行中", fmtNum(live), `${fmtNum(count("queued"))} 个排队 · ${fmtNum(count("running"))} 个进行中`, live ? "warn" : ""),
+      tile("等待人工", fmtNum(count("awaiting_human")), "需要人工完成验证", count("awaiting_human") ? "warn" : ""),
+      tile("已登录 / 失败", `${fmtNum(count("done"))}/${fmtNum(count("failed"))}`, `已取消 ${fmtNum(count("cancelled"))}`, count("failed") ? "bad" : ""),
+    ].join("");
+    $("#nav-logins").textContent = live ? String(live) : "";
+    $("#nav-logins").classList.toggle("warn", count("failed") > 0);
+    const filter = $("#lg-account").value;
+    const list = rows.filter((r) => !filter || r.account_id === filter);
+    lastLoginRows = list;
+    $("#lg-body").innerHTML = list.map((r, i) => {
+      const started = r.started_at || r.created_at;
+      const ended = r.finished_at || t;
+      const finished = ["done", "failed", "cancelled"].includes(r.state);
+      const id = r.id || "";
+      return `<tr class="click" data-i="${i}" tabindex="0" title="查看任务详情">
+        <td class="mono" title="${esc(id)}">${esc(id.length > 16 ? `${id.slice(0, 16)}…` : id)}</td>
+        <td>${esc(accountLabel(r.account_id))}</td>
+        <td>${esc(LOGIN_MODE[r.mode] || r.mode)}</td>
+        <td>${loginTaskBadge(r)}</td>
+        <td class="mono">${esc(r.step || "–")}<div class="sub" title="${esc((r.notes || []).slice(-3).join("\n"))}">${esc((r.notes || []).slice(-1)[0] || "")}</div></td>
+        <td class="hide-sm" title="${esc(fullTime(started))}">${esc(clock(started))}</td>
+        <td class="num">${esc(fmtElapsed(ended - started))}</td>
+        <td class="trunc" title="${esc(r.error || "")}">${r.error ? esc(r.error) : `<span class="muted">–</span>`}</td>
+        <td class="actions"><div class="row">
+          <button class="btn sm" type="button" data-act="cancel" ${finished ? "disabled" : ""}>取消</button>
+          <button class="btn sm" type="button" data-act="shot" ${r.has_screenshot ? "" : "disabled"}>截图</button>
+        </div></td>
+      </tr>`;
+    }).join("") || `<tr><td colspan="9" class="empty">暂无登录任务。请在账号池为账号派发登录。</td></tr>`;
+  }
+
+  function loginTaskBadge(r) {
+    const [cls, label] = LOGIN_TASK_STATE[r.state] || ["b-mute", r.state || "未知"];
+    return `<span class="badge ${cls}">${esc(label)}</span>`;
+  }
+
+  function showLoginTask(r) {
+    const fields = [
+      ["任务 ID", r.id], ["账号", `${accountLabel(r.account_id)} (${r.account_id})`],
+      ["模式", LOGIN_MODE[r.mode] || r.mode], ["状态", (LOGIN_TASK_STATE[r.state] || [0, r.state || "未知"])[1]],
+      ["当前步骤", r.step], ["创建时间", fullTime(r.created_at)], ["开始时间", fullTime(r.started_at)],
+      ["结束时间", fullTime(r.finished_at)], ["Cookie 数", r.cookies_found],
+      ["截图时间", r.screenshot_at ? fullTime(r.screenshot_at) : ""],
+    ];
+    modal({
+      title: "登录任务详情", wide: true,
+      body: `${r.error ? `<div class="errbox">${esc(r.error)}</div>` : ""}
+        <dl class="kv">${fields.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v == null || v === "" ? "–" : v)}</dd>`).join("")}</dl>
+        ${(r.notes || []).length ? `<div class="infobox" style="font-family:var(--mono);font-size:12px;white-space:pre-wrap">${esc(r.notes.join("\n"))}</div>` : ""}`,
+      actions: [{label: "关闭", value: null, primary: true, cls: "primary"}],
+    });
+  }
+
+  function renderCredentials() {
+    const rows = state.credentials || [];
+    $("#cred-body").innerHTML = rows.map((c) => `<tr>
+      <td>${esc(accountLabel(c.account_id))}<div class="sub mono">${esc(c.account_id)}</div></td>
+      <td class="mono">${esc(c.email || "–")}</td>
+      <td>${c.has_password ? `<span class="badge plain b-ok">已保存</span>` : `<span class="badge plain b-mute">未保存</span>`}</td>
+      <td>${c.has_totp
+        ? `<span class="badge plain b-ok">已配置</span> <span class="mono muted">${esc(c.totp_secret || "")}</span>`
+        : `<span class="badge plain b-mute">未配置</span>`}</td>
+      <td class="mono">${esc(c.source || "–")}</td>
+    </tr>`).join("") || `<tr><td colspan="5" class="empty">尚未导入登录凭据。</td></tr>`;
+  }
+
+  async function loadCredentials() {
+    const res = await api("/admin/credentials");
+    state.credentials = res.data || [];
+  }
+
+  async function loadLoginsPage() {
+    // Account labels and the filter need the pool even when landing here directly.
+    await Promise.all([refreshLogins(false), quiet(loadAccounts), quiet(loadCredentials)]);
+    fillLoginAccounts();
+    renderLogins();
+    renderCredentials();
+  }
+
+  $("#lg-refresh").addEventListener("click", () => guarded(loadLoginsPage));
+  $("#lg-account").addEventListener("change", renderLogins);
+  $("#lg-live").addEventListener("change", () => {
+    if ($("#lg-live").checked) startLoginPoll(); else stopLoginPoll();
+  });
+  $("#lg-body").addEventListener("click", (e) => {
+    const tr = e.target.closest("tr[data-i]");
+    if (!tr) return;
+    const r = lastLoginRows[Number(tr.dataset.i)];
+    if (!r) return;
+    const btn = e.target.closest("button[data-act]");
+    if (!btn) return showLoginTask(r);
+    guarded(async () => {
+      if (btn.dataset.act === "cancel") {
+        await api(`/admin/logins/${encodeURIComponent(r.id)}/cancel`, {method: "POST"});
+        toast("登录任务已取消");
+        await refreshLogins();
+      } else if (btn.dataset.act === "shot") {
+        await openScreenshot(r.id, accountLabel(r.account_id));
+      }
+    });
+  });
+  $("#lg-body").addEventListener("keydown", (e) => {
+    if (e.key !== "Enter") return;
+    const tr = e.target.closest("tr[data-i]");
+    if (!tr) return;
+    const r = lastLoginRows[Number(tr.dataset.i)];
+    if (r) showLoginTask(r);
+  });
+
+  function setLoginPoll(on) {
+    if (on) startLoginPoll(); else stopLoginPoll();
+  }
+  function stopLoginPoll() {
+    clearInterval(state.loginTimer);
+    state.loginTimer = null;
+  }
+  function startLoginPoll() {
+    stopLoginPoll();
+    state.loginTimer = setInterval(() => {
+      if (state.page !== "logins" || document.hidden || state.modalOpen) return;
+      if (!$("#lg-live").checked || state.loginBusy) return;
+      state.loginBusy = true;
+      refreshLogins().catch((e) => {
+        if (e instanceof AuthError) { setKey(""); stop(); showLogin("管理密钥无效或已更改。"); }
+      }).finally(() => { state.loginBusy = false; });
+    }, 3000);
+  }
 
   // ---- overview ----
   function tile(k, v, s = "", cls = "") {
@@ -977,7 +1690,7 @@ dl.kv dd { margin: 0; overflow-wrap: anywhere; font-family: var(--mono); font-si
     series.forEach((p, i) => {
       const x = L + i * bw + bw * 0.14, w = Math.max(1, bw * 0.72);
       const ok = p.count - p.errors;
-      const label = `${clock(p.t)}: ${p.count} requests, ${p.errors} errors`;
+      const label = `${clock(p.t)}　${p.count} 个请求，${p.errors} 个错误`;
       if (p.count) {
         out += `<g><title>${esc(label)}</title>`;
         if (ok) out += `<rect x="${x}" y="${y(p.count)}" width="${w}" height="${y(p.errors) - y(p.count)}" fill="var(--bar)" rx="1"/>`;
@@ -988,11 +1701,11 @@ dl.kv dd { margin: 0; overflow-wrap: anywhere; font-family: var(--mono); font-si
     const ticks = Math.max(2, Math.floor(W / 110)), step = Math.max(1, Math.round(series.length / ticks));
     for (let i = 0; i < series.length; i += step) {
       const d = new Date(series[i].t * 1000);
-      const txt = bucket >= 3 * 3600 ? d.toLocaleDateString([], {month: "short", day: "numeric"})
-        : d.toLocaleTimeString([], {hour: "2-digit", minute: "2-digit", hour12: false});
+      const txt = bucket >= 3 * 3600 ? d.toLocaleDateString("zh-CN", {month: "short", day: "numeric"})
+        : d.toLocaleTimeString("zh-CN", {hour: "2-digit", minute: "2-digit", hour12: false});
       out += `<text x="${L + i * bw + bw / 2}" y="${H - 4}" text-anchor="middle">${esc(txt)}</text>`;
     }
-    return `<svg class="chart" viewBox="0 0 ${W} ${H}" role="img" aria-label="Requests over time">${out}</svg>`;
+    return `<svg class="chart" viewBox="0 0 ${W} ${H}" role="img" aria-label="请求趋势">${out}</svg>`;
   }
 
   function meterList(rows, label, opts = {}) {
@@ -1004,26 +1717,25 @@ dl.kv dd { margin: 0; overflow-wrap: anywhere; font-family: var(--mono); font-si
         <span class="lbl" title="${esc(label(r))}">${esc(label(r))}</span>
         <span class="meter" aria-hidden="true"><b style="width:${okW}%"></b><b class="e" style="width:${errW}%"></b></span>
         <span class="n">${fmtNum(r.count)}</span>
-        <span class="n ${r.errors ? "e" : "muted"}" title="4xx/5xx errors or failed tasks">${r.errors ? `${fmtNum(r.errors)} errors` : "–"}</span>
+        <span class="n ${r.errors ? "e" : "muted"}" title="4xx、5xx 或任务失败">${r.errors ? `${fmtNum(r.errors)} 个错误` : "–"}</span>
       </div>`;
-    }).join("") || `<div class="empty">No requests yet</div>`;
+    }).join("") || `<div class="empty">暂无请求</div>`;
   }
 
   function accountsSummary() {
     const t = now();
-    const order = {quota: 0, invalid: 1, cooling: 2, active: 3, disabled: 4};
-    const list = [...state.accounts].sort((a, b) => order[accState(a, t).key] - order[accState(b, t).key]);
+    const list = [...state.accounts].sort((a, b) => accountOrder[accState(a, t).key] - accountOrder[accState(b, t).key]);
     return list.slice(0, 7).map((a) => {
       const s = accState(a, t);
-      const cool = s.key === "quota" || s.key === "cooling";
+      const cool = s.key === "cooling";
       return `<div class="li click" data-goto="accounts" tabindex="0">
         <span class="dot ${s.cls}"></span>
         <span class="lbl" title="${esc(a.label || a.id)}">${esc(a.label || a.id)}</span>
         <span class="badge plain ${s.badge}">${esc(s.label)}${cool ? ` · <span class="mono" data-until="${esc(a.cooldown_until)}">${esc(countdown(a.cooldown_until - t))}</span>` : ""}</span>
-        <span class="n" title="succeeded / failed">${fmtNum(a.success_count)}<span class="muted">/</span><span class="${a.fail_count ? "e" : "muted"}" style="${a.fail_count ? "color:var(--err)" : ""}">${fmtNum(a.fail_count)}</span></span>
+        <span class="n" title="成功 / 失败">${fmtNum(a.success_count)}<span class="muted">/</span><span class="${a.fail_count ? "e" : "muted"}" style="${a.fail_count ? "color:var(--err)" : ""}">${fmtNum(a.fail_count)}</span></span>
       </div>`;
-    }).join("") + (list.length > 7 ? `<div class="li muted" style="font-size:12px">+${list.length - 7} more accounts</div>` : "")
-      || `<div class="empty">No accounts</div>`;
+    }).join("") + (list.length > 7 ? `<div class="li muted" style="font-size:12px">另有 ${list.length - 7} 个账号</div>` : "")
+      || `<div class="empty">账号池为空</div>`;
   }
 
   let lastStats = null, resizeTimer;
@@ -1039,19 +1751,19 @@ dl.kv dd { margin: 0; overflow-wrap: anywhere; font-family: var(--mono); font-si
     const pool = st.accounts || {};
     const activeKeys = state.keys.filter((k) => !k.revoked).length;
     $("#tiles").innerHTML = [
-      tile("Requests", fmtNum(stats.total), `last ${stats.window}`),
-      tile("Error rate", fmtPct(stats.error_rate), `${fmtNum(stats.errors)} errors · ${fmtNum(stats.server_errors)} 5xx`, stats.error_rate >= 0.1 ? "bad" : ""),
-      tile("p95 latency", fmtMs(stats.latency_ms.p95), `p50 ${fmtMs(stats.latency_ms.p50)}`),
-      tile("Accounts ready", `${fmtNum(pool.available)}/${fmtNum(pool.total)}`, `${fmtNum(pool.inflight)} in flight`, pool.total && !pool.available ? "warn" : ""),
-      tile("API keys", fmtNum(activeKeys), `active · ${fmtNum(state.keys.length - activeKeys)} revoked`),
+      tile("请求量", fmtNum(stats.total), `最近 ${{"1h": "1 小时", "24h": "24 小时", "7d": "7 天"}[stats.window] ?? stats.window}`),
+      tile("错误率", fmtPct(stats.error_rate), `${fmtNum(stats.errors)} 个错误 · ${fmtNum(stats.server_errors)} 5xx`, stats.error_rate >= 0.1 ? "bad" : ""),
+      tile("P95 耗时", fmtMs(stats.latency_ms.p95), `p50 ${fmtMs(stats.latency_ms.p50)}`),
+      tile("可用账号", `${fmtNum(pool.available)}/${fmtNum(pool.total)}`, `${fmtNum(pool.pending)} 个待处理`, !pool.available ? "warn" : ""),
+      tile("有效密钥", fmtNum(activeKeys), `${fmtNum(state.keys.length - activeKeys)} 个已吊销`),
     ].join("");
     lastStats = stats;
     $("#chart").innerHTML = chart(stats.series, stats.bucket_seconds);
     const b = stats.bucket_seconds;
-    $("#bucket-note").textContent = `each bar ${b >= 3600 ? `${b / 3600}h` : `${b / 60}m`}`;
+    $("#bucket-note").textContent = `每格 ${b >= 3600 ? `${b / 3600} 小时` : `${b / 60} 分钟`}`;
     $("#ov-keys").innerHTML = meterList(stats.by_key, (r) => keyLabel(r.key_id, r.key_name),
       {attrs: (r) => r.key_id ? `data-key="${esc(r.key_id)}" tabindex="0"` : ""});
-    $("#ov-models").innerHTML = meterList(stats.by_model, (r) => r.model || "(none)");
+    $("#ov-models").innerHTML = meterList(stats.by_model, (r) => r.model || "（无）");
     $("#ov-status").innerHTML = meterList(stats.by_status, (r) => String(r.status_code));
     $("#ov-accounts").innerHTML = accountsSummary();
   }
@@ -1076,7 +1788,7 @@ dl.kv dd { margin: 0; overflow-wrap: anywhere; font-family: var(--mono); font-si
   $("#ov-refresh").addEventListener("click", () => guarded(loadOverview));
 
   // ---- keys ----
-  const BUILTIN_NOTE = {legacy: "MUSE2API_API_KEY (legacy single key)", admin: "MUSE2API_ADMIN_KEY"};
+  const BUILTIN_NOTE = {legacy: "MUSE2API_API_KEY（兼容旧版）", admin: "MUSE2API_ADMIN_KEY"};
   async function fetchKeys() {
     const res = await api("/admin/keys");
     // Active keys first; the server already orders by creation time.
@@ -1090,10 +1802,10 @@ dl.kv dd { margin: 0; overflow-wrap: anywhere; font-family: var(--mono); font-si
   function usageCells(u) {
     u = u || {};
     const n = (v, cls = "") => `<td class="num ${v ? cls : "zero"}"`;
-    return `${n(u.total)} data-label="Total">${fmtNum(u.total || 0)}</td>
-      ${n(u.requests_24h)} data-label="24h">${fmtNum(u.requests_24h || 0)}</td>
-      ${n(u.errors_24h, "hot")} data-label="Errors 24h">${fmtNum(u.errors_24h || 0)}</td>
-      <td data-label="Last request" title="${esc(fullTime(u.last_request_at))}">${esc(u.last_request_at ? ago(u.last_request_at) : "none yet")}</td>`;
+    return `${n(u.total)} data-label="累计请求">${fmtNum(u.total || 0)}</td>
+      ${n(u.requests_24h)} data-label="24 小时">${fmtNum(u.requests_24h || 0)}</td>
+      ${n(u.errors_24h, "hot")} data-label="24 小时错误">${fmtNum(u.errors_24h || 0)}</td>
+      <td data-label="最近请求" title="${esc(fullTime(u.last_request_at))}">${esc(u.last_request_at ? ago(u.last_request_at) : "暂无")}</td>`;
   }
 
   async function loadKeys() {
@@ -1103,58 +1815,58 @@ dl.kv dd { margin: 0; overflow-wrap: anywhere; font-family: var(--mono); font-si
     const active = state.keys.filter((k) => !k.revoked).length;
     const req24 = sum("requests_24h"), err24 = sum("errors_24h");
     $("#key-tiles").innerHTML = [
-      tile("Active keys", fmtNum(active), `${fmtNum(state.keys.length - active)} revoked`),
-      tile("Requests 24h", fmtNum(req24), "all keys, polls excluded"),
-      tile("Errors, 24h", fmtNum(err24), req24 ? `${fmtPct(err24 / req24)} of requests` : "–", err24 && err24 / req24 >= 0.1 ? "bad" : ""),
+      tile("有效密钥", fmtNum(active), `${fmtNum(state.keys.length - active)} 个已吊销`),
+      tile("24 小时请求量", fmtNum(req24), "所有密钥，不含轮询"),
+      tile("24 小时错误", fmtNum(err24), req24 ? `${fmtPct(err24 / req24)} 的请求` : "–", err24 && err24 / req24 >= 0.1 ? "bad" : ""),
     ].join("");
-    const statusBadgeK = (k) => k.revoked ? `<span class="badge b-err">revoked</span>` : `<span class="badge b-ok">active</span>`;
-    const rows = state.keys.map((k) => `<tr class="click" data-id="${esc(k.id)}" tabindex="0" title="View requests for ${esc(k.name)}">
+    const statusBadgeK = (k) => k.revoked ? `<span class="badge b-err">已吊销</span>` : `<span class="badge b-ok">有效</span>`;
+    const rows = state.keys.map((k) => `<tr class="click" data-id="${esc(k.id)}" tabindex="0" title="查看请求 ${esc(k.name)}">
         <td class="cell-name"><div><b>${esc(k.name)}</b>${k.note ? `<div class="sub" title="${esc(k.note)}">${esc(k.note)}</div>` : ""}</div><span class="m-status">${statusBadgeK(k)}</span></td>
-        <td class="mono hide-sm" data-label="Key">${esc(k.prefix)}…</td>
-        <td class="cell-status" data-label="Status">${statusBadgeK(k)}</td>
+        <td class="mono hide-sm" data-label="密钥">${esc(k.prefix)}…</td>
+        <td class="cell-status" data-label="状态">${statusBadgeK(k)}</td>
         ${usageCells(k.usage)}
-        <td class="hide-sm" data-label="Created" title="${esc(fullTime(k.created_at))}">${esc(ago(k.created_at))}</td>
+        <td class="hide-sm" data-label="创建时间" title="${esc(fullTime(k.created_at))}">${esc(ago(k.created_at))}</td>
         <td class="actions"><div class="row">
-          <button class="btn sm" type="button" data-act="edit">Rename</button>
-          <button class="btn sm" type="button" data-act="${k.revoked ? "unrevoke" : "revoke"}">${k.revoked ? "Restore" : "Revoke"}</button>
-          <button class="btn sm danger" type="button" data-act="delete">Delete</button>
+          <button class="btn sm" type="button" data-act="edit">编辑</button>
+          <button class="btn sm" type="button" data-act="${k.revoked ? "unrevoke" : "revoke"}">${k.revoked ? "恢复" : "吊销"}</button>
+          <button class="btn sm danger" type="button" data-act="delete">删除</button>
         </div></td>
-      </tr>`).join("") || `<tr><td colspan="9" class="empty" style="grid-column:1/-1">No keys yet. Click <b>Issue API key</b> to create the first one.</td></tr>`;
-    const builtin = state.builtin.map((b) => `<tr class="click builtin" data-id="${esc(b.id)}" tabindex="0" title="View requests for ${esc(b.name)}">
-        <td class="cell-name"><div><b>${esc(b.name)}</b><div class="sub">${esc(BUILTIN_NOTE[b.id] || "")}</div></div><span class="m-status"><span class="badge b-mute">built-in</span></span></td>
-        <td class="mono hide-sm muted" data-label="Key">env</td>
-        <td class="cell-status" data-label="Status"><span class="badge b-mute">built-in</span></td>
+      </tr>`).join("") || `<tr><td colspan="9" class="empty" style="grid-column:1/-1">暂无自建密钥。点击<b>创建 API 密钥</b>添加。</td></tr>`;
+    const builtin = state.builtin.map((b) => `<tr class="click builtin" data-id="${esc(b.id)}" tabindex="0" title="查看请求 ${esc(b.name)}">
+        <td class="cell-name"><div><b>${esc(b.name)}</b><div class="sub">${esc(BUILTIN_NOTE[b.id] || "")}</div></div><span class="m-status"><span class="badge b-mute">内置</span></span></td>
+        <td class="mono hide-sm muted" data-label="密钥">env</td>
+        <td class="cell-status" data-label="状态"><span class="badge b-mute">内置</span></td>
         ${usageCells(b.usage)}
-        <td class="hide-sm muted" data-label="Created">–</td>
-        <td class="actions muted" style="font-size:12px">read only</td>
+        <td class="hide-sm muted" data-label="创建时间">–</td>
+        <td class="actions muted" style="font-size:12px">只读</td>
       </tr>`).join("");
-    $("#keys-body").innerHTML = rows + (builtin ? `<tr class="sep"><td colspan="9">Built-in identities</td></tr>${builtin}` : "");
+    $("#keys-body").innerHTML = rows + (builtin ? `<tr class="sep"><td colspan="9">内置密钥</td></tr>${builtin}` : "");
   }
 
-  async function keyForm(title, k = {}, submit = "Save") {
+  async function keyForm(title, k = {}, submit = "保存") {
     return modal({
       title,
-      body: `<label class="f">Name<input type="text" id="kf-name" maxlength="100" value="${esc(k.name || "")}" placeholder="e.g. alice-laptop, n8n-prod" autocomplete="off"></label>
-        <label class="f">Note <span class="hint">optional — who uses it, and for what</span><input type="text" id="kf-note" maxlength="500" value="${esc(k.note || "")}" autocomplete="off"></label>`,
-      actions: [{label: "Cancel", value: null},
+      body: `<label class="f">名称<input type="text" id="kf-name" maxlength="100" value="${esc(k.name || "")}" placeholder="例如 alice-laptop、n8n-prod" autocomplete="off"></label>
+        <label class="f">备注 <span class="hint">可选，填写使用人或用途</span><input type="text" id="kf-note" maxlength="500" value="${esc(k.note || "")}" autocomplete="off"></label>`,
+      actions: [{label: "取消", value: null},
         {label: submit, primary: true, cls: "primary",
          collect: () => ({name: $("#kf-name").value.trim(), note: $("#kf-note").value.trim()}),
-         check: (v) => v.name ? "" : "A name is required."}],
+         check: (v) => v.name ? "" : "请输入名称。"}],
     });
   }
 
   $("#key-new").addEventListener("click", () => guarded(async () => {
-    const form = await keyForm("Issue a new API key", {}, "Issue key");
+    const form = await keyForm("创建 API 密钥", {}, "创建");
     if (!form) return;
     const res = await api("/admin/keys", {method: "POST", body: form});
     await loadKeys();
     await modal({
-      title: `Issued key “${res.key.name}”`,
-      body: `<div class="warnbox"><b>Copy this key now.</b> This is the only time it is shown — the server stores only a hash and cannot show it again.</div>
-        <div class="secret"><input type="text" id="new-key" readonly value="${esc(res.api_key)}" aria-label="New API key" spellcheck="false">
-        <button class="btn primary" type="button" id="copy-key">${icon("copy")}Copy</button></div>
+      title: `已创建密钥“${res.key.name}”`,
+      body: `<div class="warnbox"><b>请立即复制密钥。</b>服务器只保存哈希，关闭后无法再次查看完整密钥。</div>
+        <div class="secret"><input type="text" id="new-key" readonly value="${esc(res.api_key)}" aria-label="新 API 密钥" spellcheck="false">
+        <button class="btn primary" type="button" id="copy-key">${icon("copy")}复制</button></div>
         <div class="usage-hint">Authorization: Bearer ${esc(res.api_key.slice(0, 12))}…</div>`,
-      actions: [{label: "I have saved the key", value: null, primary: true, cls: ""}],
+      actions: [{label: "我已保存密钥", value: null, primary: true, cls: ""}],
     });
   }));
   // The copy button lives inside the modal body, which is re-rendered per modal.
@@ -1166,7 +1878,7 @@ dl.kv dd { margin: 0; overflow-wrap: anywhere; font-family: var(--mono); font-si
     let ok = false;
     try { await navigator.clipboard.writeText(input.value); ok = true; }
     catch { try { ok = document.execCommand("copy"); } catch {} }
-    btn.innerHTML = ok ? `${icon("copy")}Copied` : "Copy it manually";
+    btn.innerHTML = ok ? `${icon("copy")}已复制` : "请手动复制";
   });
 
   function openKeyRequests(id) { go("requests", {key: id}); }
@@ -1186,25 +1898,25 @@ dl.kv dd { margin: 0; overflow-wrap: anywhere; font-family: var(--mono); font-si
       const ident = `<b>${esc(k.name)}</b> (<span class="mono">${esc(k.prefix)}…</span>)`;
       switch (btn.dataset.act) {
         case "edit": {
-          const form = await keyForm("Rename key", k);
+          const form = await keyForm("编辑密钥", k);
           if (!form) return;
           await api(path, {method: "PATCH", body: form});
-          toast("Key updated");
+          toast("密钥已更新");
           break;
         }
         case "revoke":
-          if (!await confirmBox("Revoke key?", `<p>Every request using ${ident} will get 401 until the key is restored.</p>`, "Revoke")) return;
+          if (!await confirmBox("吊销密钥？", `<p>恢复 ${ident} 前，使用该密钥的请求都会返回 401。</p>`, "吊销")) return;
           await api(path, {method: "PATCH", body: {revoked: true}});
-          toast("Key revoked");
+          toast("密钥已吊销");
           break;
         case "unrevoke":
           await api(path, {method: "PATCH", body: {revoked: false}});
-          toast("Key restored");
+          toast("密钥已恢复");
           break;
         case "delete":
-          if (!await confirmBox("Delete key?", `<p>Permanently delete ${ident}? Clients using it will get 401. Request history stays in the log.</p>`, "Delete key")) return;
+          if (!await confirmBox("删除密钥？", `<p>永久删除 ${ident} 后，使用该密钥的客户端会收到 401。请求记录仍会保留。</p>`, "删除密钥")) return;
           await api(path, {method: "DELETE"});
-          toast("Key deleted");
+          toast("密钥已删除");
           break;
       }
       await loadKeys();
@@ -1215,9 +1927,9 @@ dl.kv dd { margin: 0; overflow-wrap: anywhere; font-family: var(--mono); font-si
   function fillFilterOptions() {
     const keySel = $("#f-key"), accSel = $("#f-account");
     const keyVal = keySel.value || state.pendingKey || "", accVal = accSel.value || state.pendingAccount || "";
-    keySel.innerHTML = `<option value="">Any key</option><option value="legacy">legacy</option><option value="admin">admin</option>`
-      + state.keys.map((k) => `<option value="${esc(k.id)}">${esc(k.name)}${k.revoked ? " (revoked)" : ""}</option>`).join("");
-    accSel.innerHTML = `<option value="">Any account</option>`
+    keySel.innerHTML = `<option value="">全部密钥</option><option value="legacy">旧版密钥</option><option value="admin">管理密钥</option>`
+      + state.keys.map((k) => `<option value="${esc(k.id)}">${esc(k.name)}${k.revoked ? "（已吊销）" : ""}</option>`).join("");
+    accSel.innerHTML = `<option value="">全部账号</option>`
       + state.accounts.map((a) => `<option value="${esc(a.id)}">${esc(a.label || a.id)}</option>`).join("");
     for (const [sel, val] of [[keySel, keyVal], [accSel, accVal]]) {
       sel.value = val;
@@ -1235,8 +1947,8 @@ dl.kv dd { margin: 0; overflow-wrap: anywhere; font-family: var(--mono); font-si
   function renderChips() {
     const chips = [];
     const k = $("#f-key").value, a = $("#f-account").value;
-    if (k) chips.push(`<span class="chip">Key: ${esc(keyLabel(k, k))}<button type="button" data-clear="f-key" aria-label="Clear key filter">${icon("x")}</button></span>`);
-    if (a) chips.push(`<span class="chip">Account: ${esc(accountLabel(a))}<button type="button" data-clear="f-account" aria-label="Clear account filter">${icon("x")}</button></span>`);
+    if (k) chips.push(`<span class="chip">密钥 ${esc(keyLabel(k, k))}<button type="button" data-clear="f-key" aria-label="清除密钥筛选">${icon("x")}</button></span>`);
+    if (a) chips.push(`<span class="chip">账号 ${esc(accountLabel(a))}<button type="button" data-clear="f-account" aria-label="清除账号筛选">${icon("x")}</button></span>`);
     $("#f-chips").innerHTML = chips.join("");
   }
   $("#f-chips").addEventListener("click", (e) => {
@@ -1262,14 +1974,14 @@ dl.kv dd { margin: 0; overflow-wrap: anywhere; font-family: var(--mono); font-si
     $("#req-body").innerHTML = res.data.map((r, i) => `<tr class="click" data-i="${i}" tabindex="0">
         <td class="mono" title="${esc(fullTime(r.ts))}">${esc(clock(r.ts))}</td>
         <td class="mono">${esc(r.method)}</td>
-        <td class="mono trunc" title="${esc(r.path)}">${esc(r.path)}${r.stream ? ` <span class="badge plain b-mute">stream</span>` : ""}${r.poll ? ` <span class="badge plain b-mute">poll</span>` : ""}</td>
+        <td class="mono trunc" title="${esc(r.path)}">${esc(r.path)}${r.stream ? ` <span class="badge plain b-mute">流式</span>` : ""}${r.poll ? ` <span class="badge plain b-mute">轮询</span>` : ""}</td>
         <td class="hide-sm">${esc(r.model || "")}</td>
         <td>${esc(r.key_name || "")}</td>
         <td class="hide-sm trunc">${esc(accountLabel(r.account_id))}</td>
         <td class="num" title="${esc(r.error || "")}">${statusBadge(r.status_code)}${taskBadge(r)}</td>
         <td class="num">${esc(fmtMs(r.latency_ms))}</td>
         <td class="hide-sm mono">${esc(r.client_ip || "")}</td>
-      </tr>`).join("") || `<tr><td colspan="9" class="empty">No requests match the filters.</td></tr>`;
+      </tr>`).join("") || `<tr><td colspan="9" class="empty">没有符合筛选条件的请求。</td></tr>`;
     const end = state.offset + res.data.length;
     $("#req-range").textContent = res.total ? `${state.offset + 1}–${end} / ${fmtNum(res.total)}` : "";
     $("#req-prev").disabled = state.offset === 0;
@@ -1278,17 +1990,17 @@ dl.kv dd { margin: 0; overflow-wrap: anywhere; font-family: var(--mono); font-si
 
   function showRequest(r) {
     const fields = [
-      ["ID", r.id], ["Time", fullTime(r.ts)], ["Method", r.method], ["Path", r.path],
-      ["Status", r.status_code], ["Latency", fmtMs(r.latency_ms)], ["Stream", r.stream ? "yes" : "no"],
-      ["Poll", r.poll ? "yes" : "no"], ["Model", r.model], ["Key", r.key_name ? `${r.key_name} (${r.key_id})` : ""],
-      ["Account", r.account_id ? `${accountLabel(r.account_id)} (${r.account_id})` : ""],
-      ["Task", r.task_id ? `${r.task_id} · ${r.task_status || "running"}${r.task_ms != null ? ` · ${fmtMs(r.task_ms)}` : ""}` : ""], ["Client IP", r.client_ip], ["User agent", r.user_agent],
+      ["ID", r.id], ["时间", fullTime(r.ts)], ["方法", r.method], ["路径", r.path],
+      ["状态码", r.status_code], ["耗时", fmtMs(r.latency_ms)], ["流式", r.stream ? "是" : "否"],
+      ["轮询", r.poll ? "是" : "否"], ["模型", r.model], ["密钥", r.key_name ? `${r.key_name} (${r.key_id})` : ""],
+      ["账号", r.account_id ? `${accountLabel(r.account_id)} (${r.account_id})` : ""],
+      ["任务", r.task_id ? `${r.task_id} · ${TASK_BADGE[r.task_status]?.[1] || "处理中"}${r.task_ms != null ? ` · ${fmtMs(r.task_ms)}` : ""}` : ""], ["客户端 IP", r.client_ip], ["用户代理", r.user_agent],
     ];
     modal({
       title: `${r.method} ${r.path}`, wide: true,
       body: `${r.error ? `<div class="errbox">${esc(r.error)}</div>` : ""}
         <dl class="kv">${fields.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v == null || v === "" ? "–" : v)}</dd>`).join("")}</dl>`,
-      actions: [{label: "Close", value: null, primary: true, cls: "primary"}],
+      actions: [{label: "关闭", value: null, primary: true, cls: "primary"}],
     });
   }
   $("#req-body").addEventListener("click", (e) => {
@@ -1312,7 +2024,8 @@ dl.kv dd { margin: 0; overflow-wrap: anywhere; font-family: var(--mono); font-si
   $("#req-next").addEventListener("click", () => { state.offset += state.limit; guarded(loadRequests); });
 
   // ---- routing: #page or #requests?key=..&account=.. ----
-  const loaders = {overview: loadOverview, accounts: loadAccountsPage, keys: loadKeys, requests: loadRequests};
+  const loaders = {overview: loadOverview, accounts: loadAccountsPage, proxies: loadProxiesPage,
+                   logins: loadLoginsPage, keys: loadKeys, requests: loadRequests};
   function parseHash() {
     const [page, query] = location.hash.replace(/^#/, "").split("?");
     return {page: loaders[page] ? page : "", params: new URLSearchParams(query || "")};
@@ -1350,6 +2063,8 @@ dl.kv dd { margin: 0; overflow-wrap: anywhere; font-family: var(--mono); font-si
     document.title = `${PAGES[page]} · muse2api dashboard`;
     store.set("muse2api.page", page);
     setDrawer(false);
+    // The login panel polls every 3s, but only while it is the visible section.
+    setLoginPoll(page === "logins");
     guarded(loaders[page]);
   }
   window.addEventListener("hashchange", route);
@@ -1396,11 +2111,16 @@ dl.kv dd { margin: 0; overflow-wrap: anywhere; font-family: var(--mono); font-si
     const p = state.page;
     if (p === "requests" && $("#f-live").checked) guarded(loadRequests);
     else if (p === "accounts" && n % 2 === 0) guarded(loadAccountsPage);
+    else if (p === "proxies" && n % 6 === 0) guarded(loadProxiesPage);
     else if ((p === "overview" || p === "keys") && n % 6 === 0) guarded(loaders[p]);
     // Keep the sidebar health indicator fresh on pages that do not fetch status.
     if ((p === "requests" || p === "keys") && n % 3 === 0) guarded(loadAccounts);
   }
-  function stop() { clearInterval(state.timer); state.timer = null; }
+  function stop() {
+    clearInterval(state.timer);
+    state.timer = null;
+    stopLoginPoll();
+  }
   async function start() {
     stop();
     $("#login").hidden = true;

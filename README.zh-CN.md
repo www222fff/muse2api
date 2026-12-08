@@ -153,8 +153,10 @@ muse2api/
 
 ### 本地运行
 
+将 `MUSE2API_FORK_URL` 设置为当前 fork 的 Git 地址。
+
 ```bash
-git clone https://github.com/www222fff/muse2api.git
+git clone "$MUSE2API_FORK_URL" muse2api
 cd muse2api
 python3 -m venv .venv && source .venv/bin/activate
 pip install -e '.[dev]'
@@ -171,11 +173,11 @@ cp .env.example .env
 docker compose up -d --build
 ```
 
-### 用真实账号（浏览器 driver）
+### 浏览器账号与隔离
 
-1. 装好 Chromium 或 Chrome，在 `.env` 里设置 `MUSE2API_DRIVER=browser`。
-2. 从已登录 muse.ai 的浏览器导出 cookies。至少需要 `hatch_sess` 和 `hatch_native_auth_device`；`hatch_gw`、`hatch_vml` 如存在会一并传递。建议导入 muse.ai 的全部 cookies（包括 `__Host-` 开头的）。
-3. 通过下面的 Admin API 示例把账号导进来。
+设置 `MUSE2API_DRIVER=browser`，按 [Ant Browser 部署指南](docs/DEPLOY-ANT.md) 为各账号配置独立浏览器环境与代理。在管理页添加并绑定代理，再发起人工登录。生产环境仅由获授权的管理员交互登录，开发验收使用 mock driver 或自有测试身份服务。
+
+已有部署可通过管理 API 导入已获授权的会话。向客户端开放网关时，单独配置管理密钥。
 
 ## 接口示例
 

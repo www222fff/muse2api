@@ -39,6 +39,12 @@ class NotFound(Muse2APIError):
     code = "not_found"
 
 
+class AccountConflict(Muse2APIError):
+    status_code = 409
+    error_type = "invalid_request_error"
+    code = "account_conflict"
+
+
 class FeatureNotImplemented(Muse2APIError):
     """Reserved endpoint or driver capability that has not been built yet."""
 
@@ -87,3 +93,37 @@ class UpstreamRefused(UpstreamError):
 
     code = "upstream_refused"
     retryable = False
+
+
+# --- proxy pool (per-account egress isolation) ---
+class ProxyNotFound(NotFound):
+    code = "proxy_not_found"
+
+
+class ProxyConflict(Muse2APIError):
+    """The proxy is still bound to an account, or the account already holds another one."""
+
+    status_code = 409
+    error_type = "invalid_request_error"
+    code = "proxy_conflict"
+
+
+class ProxyUnavailable(Muse2APIError):
+    """The account's bound proxy is missing, disabled or unhealthy.
+
+    Deliberately not retryable against a direct connection: leaking the host's own
+    IP would defeat the per-account isolation the pool exists for. The caller must
+    surface 503 instead of falling back to egress without a proxy.
+    """
+
+    status_code = 503
+    error_type = "server_error"
+    code = "proxy_unavailable"
+
+
+class ProxyPoolExhausted(Muse2APIError):
+    """Every proxy is unhealthy or already bound to the maximum number of accounts."""
+
+    status_code = 503
+    error_type = "server_error"
+    code = "proxy_pool_exhausted"

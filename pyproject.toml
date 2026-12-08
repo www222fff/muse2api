@@ -18,6 +18,8 @@ dependencies = [
     "httpx[socks]>=0.27",
     "websockets>=13.0",
     "python-multipart>=0.0.9",
+    # TOTP codes for imported accounts that ship a 2FA secret.
+    "pyotp>=2.9",
 ]
 
 [project.optional-dependencies]

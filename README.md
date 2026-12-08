@@ -153,8 +153,10 @@ muse2api/
 
 ### Run locally
 
+Set `MUSE2API_FORK_URL` to the URL of this fork.
+
 ```bash
-git clone https://github.com/www222fff/muse2api.git
+git clone "$MUSE2API_FORK_URL" muse2api
 cd muse2api
 python3 -m venv .venv && source .venv/bin/activate
 pip install -e '.[dev]'
@@ -171,11 +173,11 @@ cp .env.example .env
 docker compose up -d --build
 ```
 
-### Use a real account (browser driver)
+### Browser accounts and isolation
 
-1. Install Chromium or Chrome and set `MUSE2API_DRIVER=browser` in `.env`.
-2. Export the cookies from a browser that is logged in to muse.ai. At least `hatch_sess` and `hatch_native_auth_device` are required; `hatch_gw` and `hatch_vml` are passed through when present. Import all muse.ai cookies, including `__Host-` ones.
-3. Import the account through the Admin API (see the example below).
+Set `MUSE2API_DRIVER=browser` and follow [the Ant Browser deployment guide](docs/DEPLOY-ANT.md) for an isolated profile and proxy per account. In the dashboard, add the proxy and bind it to the account before starting an interactive sign-in. Production operators sign in interactively using accounts they are authorized to administer. For development, use the mock driver or a test identity service you control.
+
+Existing installations can import an authorized session through the Admin API. Use a separate admin key when exposing the gateway API to clients.
 
 ## API examples
 
