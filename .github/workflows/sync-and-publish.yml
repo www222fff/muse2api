@@ -3,7 +3,7 @@ name: Build new upstream tags
 on:
   schedule:
     # Forks do not receive upstream tag-push events. Poll, but build only
-    # tags whose upstream ref/SHA is not recorded in .github/upstream-tags.json.
+    # upstream tags whose ref/SHA is absent from .github/upstream-tags.json.
     - cron: "13 * * * *"
   workflow_dispatch:
 
@@ -38,15 +38,14 @@ jobs:
 
           state_file=".github/upstream-tags.json"
           test -s "$state_file"
-
-          upstream_refs="$(git ls-remote --refs --tags upstream)"
           releases_json='[]'
 
-          while IFS= read -r sha ref; do
+          # Git's default IFS splits the SHA and refs/tags/<name> fields.
+          upstream_refs="$(git ls-remote --refs --tags upstream)"
+          while read -r sha ref; do
             [[ -z "$sha" || -z "$ref" ]] && continue
             tag="${ref#refs/tags/}"
 
-            # Docker image tags: 1-128 chars, beginning with alphanumeric or underscore.
             if [[ ! "$tag" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$ ]]; then
               echo "::error::Upstream tag '$tag' is not a valid Docker image tag."
               exit 1
@@ -54,8 +53,7 @@ jobs:
 
             recorded_sha="$(jq -r --arg tag "$tag" '.[$tag] // empty' "$state_file")"
             if [[ "$recorded_sha" != "$sha" ]]; then
-              releases_json="$(jq -c --arg tag "$tag" --arg sha "$sha" \
-                '. + [{tag:$tag,sha:$sha}]' <<< "$releases_json")"
+              releases_json="$(jq -c --arg tag "$tag" --arg sha "$sha" '. + [{tag:$tag,sha:$sha}]' <<< "$releases_json")"
             fi
           done <<< "$upstream_refs"
 
@@ -160,152 +158,13 @@ jobs:
             tag="$(jq -r '.tag' <<< "$release")"
             sha="$(jq -r '.sha' <<< "$release")"
 
-            current_sha="$(git ls-remote --refs --tags upstream "refs/tags/$tag" |
-              awk 'NR == 1 {print $1}')"
+            current_sha="$(git ls-remote --refs --tags upstream "refs/tags/$tag" | awk 'NR == 1 {print $1}')"
             if [[ "$current_sha" != "$sha" ]]; then
               echo "::error::Upstream tag $tag changed before it could be recorded."
               exit 1
             fi
 
-            jq --arg tag "$tag" --arg sha "$sha" '.[$tag] = $sha' \
-              "$state_file" > "$state_file.tmp"
-            mv "$state_file.tmp" "$state_file"
-          done < <(jq -c '.[]' <<< "$RELEASES_JSON")
-
-          git add "$state_file"
-          if git diff --cached --quiet; then
-            echo "No published tag state changes to commit."
-          else
-            git commit -m "ci: record successfully published upstream tags"
-            git push origin HEAD:main
-          fi
-\t' read -r sha ref; do
-            [[ -z "$sha" || -z "$ref" ]] && continue
-            tag="${ref#refs/tags/}"
-
-            # Docker image tags: 1-128 chars, beginning with alphanumeric or underscore.
-            if [[ ! "$tag" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$ ]]; then
-              echo "::error::Upstream tag '$tag' is not a valid Docker image tag."
-              exit 1
-            fi
-
-            recorded_sha="$(jq -r --arg tag "$tag" '.[$tag] // empty' "$state_file")"
-            if [[ "$recorded_sha" != "$sha" ]]; then
-              releases_json="$(jq -c --arg tag "$tag" --arg sha "$sha" \
-                '. + [{tag:$tag,sha:$sha}]' <<< "$releases_json")"
-            fi
-          done <<< "$upstream_refs"
-
-          echo "New or moved upstream tags: $releases_json"
-          echo "releases=$releases_json" >> "$GITHUB_OUTPUT"
-
-  build:
-    name: Build ${{ matrix.release.tag }} (amd64 + arm64)
-    needs: detect-tags
-    if: ${{ needs.detect-tags.outputs.releases != '[]' }}
-    runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      max-parallel: 2
-      matrix:
-        release: ${{ fromJSON(needs.detect-tags.outputs.releases) }}
-    permissions:
-      contents: read
-      packages: write
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@v7.0.1
-        with:
-          ref: main
-          fetch-depth: 0
-
-      - name: Check out exact upstream release
-        env:
-          RELEASE_TAG: ${{ matrix.release.tag }}
-          EXPECTED_SHA: ${{ matrix.release.sha }}
-        run: |
-          set -euo pipefail
-          git remote add upstream https://github.com/www222fff/muse2api.git
-          git fetch --no-tags upstream "refs/tags/$RELEASE_TAG:refs/tags/$RELEASE_TAG"
-
-          actual_sha="$(git rev-parse "refs/tags/$RELEASE_TAG")"
-          if [[ "$actual_sha" != "$EXPECTED_SHA" ]]; then
-            echo "::error::Upstream tag $RELEASE_TAG changed after detection."
-            exit 1
-          fi
-
-          git checkout --detach "refs/tags/$RELEASE_TAG"
-
-      - name: Set up QEMU
-        uses: docker/setup-qemu-action@v4.4.0
-
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v4.4.1
-
-      - name: Log in to GHCR
-        uses: docker/login-action@v4.8.0
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Generate image metadata
-        id: meta
-        uses: docker/metadata-action@v6.2.0
-        with:
-          images: ghcr.io/${{ github.repository }}
-          tags: |
-            type=raw,value=${{ matrix.release.tag }}
-
-      - name: Build and push multi-architecture image
-        uses: docker/build-push-action@v7.4.0
-        with:
-          context: .
-          platforms: linux/amd64,linux/arm64
-          push: true
-          tags: ${{ steps.meta.outputs.tags }}
-          labels: ${{ steps.meta.outputs.labels }}
-          cache-from: type=gha,scope=muse2api-${{ matrix.release.tag }}
-          cache-to: type=gha,mode=max,scope=muse2api-${{ matrix.release.tag }}
-
-  record-published-tags:
-    name: Record successfully published tags
-    needs: [detect-tags, build]
-    if: ${{ needs.detect-tags.outputs.releases != '[]' }}
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    steps:
-      - name: Check out fork
-        uses: actions/checkout@v7.0.1
-        with:
-          ref: main
-          fetch-depth: 0
-
-      - name: Update published tag registry
-        env:
-          RELEASES_JSON: ${{ needs.detect-tags.outputs.releases }}
-        run: |
-          set -euo pipefail
-
-          git remote add upstream https://github.com/www222fff/muse2api.git
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-
-          state_file=".github/upstream-tags.json"
-          while IFS= read -r release; do
-            tag="$(jq -r '.tag' <<< "$release")"
-            sha="$(jq -r '.sha' <<< "$release")"
-
-            current_sha="$(git ls-remote --refs --tags upstream "refs/tags/$tag" |
-              awk 'NR == 1 {print $1}')"
-            if [[ "$current_sha" != "$sha" ]]; then
-              echo "::error::Upstream tag $tag changed before it could be recorded."
-              exit 1
-            fi
-
-            jq --arg tag "$tag" --arg sha "$sha" '.[$tag] = $sha' \
-              "$state_file" > "$state_file.tmp"
+            jq --arg tag "$tag" --arg sha "$sha" '.[$tag] = $sha' "$state_file" > "$state_file.tmp"
             mv "$state_file.tmp" "$state_file"
           done < <(jq -c '.[]' <<< "$RELEASES_JSON")
 
