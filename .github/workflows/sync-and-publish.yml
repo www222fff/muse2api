@@ -1,89 +1,159 @@
-name: Sync upstream and publish Docker image
+name: Sync new upstream tags and publish Docker images
 
 on:
-  push:
-    branches: [main]
   schedule:
-    - cron: "17 3 * * *"
+    # GitHub forks cannot receive upstream tag-push events. Poll hourly,
+    # but only mirror/build when upstream has a tag absent from this fork.
+    - cron: "13 * * * *"
   workflow_dispatch:
 
 permissions: {}
 
 concurrency:
-  group: muse2api-main
+  group: muse2api-upstream-tags
   cancel-in-progress: false
 
 jobs:
-  sync:
-    name: Sync upstream
-    if: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
+  detect-tags:
+    name: Detect new upstream tags
     runs-on: ubuntu-latest
     permissions:
       contents: write
+    outputs:
+      tags: ${{ steps.detect.outputs.tags }}
     steps:
       - name: Check out fork
-        uses: actions/checkout@v7
+        uses: actions/checkout@v7.0.1
         with:
           ref: main
           fetch-depth: 0
 
-      - name: Merge upstream main
+      - name: Find upstream tags not yet mirrored
+        id: detect
+        shell: bash
         run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          set -euo pipefail
+
           git remote add upstream https://github.com/www222fff/muse2api.git
-          git fetch --no-tags upstream main
-          git merge --no-edit upstream/main
-          git push origin HEAD:main
+
+          upstream_tags="$(git ls-remote --refs --tags upstream |
+            awk '{ sub(/^refs\\/tags\\//, "", $2); print $2 }' | sort -u)"
+          fork_tags="$(git ls-remote --refs --tags origin |
+            awk '{ sub(/^refs\\/tags\\//, "", $2); print $2 }' | sort -u)"
+
+          # Seed tags that existed before this workflow was installed.
+          # They are mirrored, but not built as new releases.
+          if [[ -z "$fork_tags" ]]; then
+            echo "No tags exist in the fork; seeding the existing upstream tags as a baseline."
+            while IFS= read -r tag; do
+              [[ -z "$tag" ]] && continue
+              git fetch --no-tags upstream "refs/tags/$tag:refs/tags/$tag"
+              git push origin "refs/tags/$tag:refs/tags/$tag"
+            done <<< "$upstream_tags"
+
+            echo 'tags=[]' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          new_tags="$(comm -23 \
+            <(printf '%s\\n' "$upstream_tags" | sed '/^$/d') \
+            <(printf '%s\\n' "$fork_tags" | sed '/^$/d'))"
+
+          # Docker image tags cannot contain slashes or other ref characters.
+          while IFS= read -r tag; do
+            [[ -z "$tag" ]] && continue
+            if [[ ! "$tag" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$ ]]; then
+              echo "::error::Upstream tag '$tag' is not a valid Docker image tag."
+              exit 1
+            fi
+          done <<< "$new_tags"
+
+          tags_json="$(printf '%s\\n' "$new_tags" |
+            jq -Rsc 'split("\\n") | map(select(length > 0))')"
+          echo "New upstream tags: $tags_json"
+          echo "tags=$tags_json" >> "$GITHUB_OUTPUT"
 
   build:
-    name: Build and publish multi-arch image
-    needs: sync
-    if: ${{ always() && (needs.sync.result == 'success' || needs.sync.result == 'skipped') }}
+    name: Build ${{ matrix.tag }} (amd64 + arm64)
+    needs: detect-tags
+    if: ${{ needs.detect-tags.outputs.tags != '[]' }}
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        tag: ${{ fromJSON(needs.detect-tags.outputs.tags) }}
     permissions:
       contents: read
       packages: write
     steps:
-      - name: Check out main
-        uses: actions/checkout@v7
+      - name: Check out fork
+        uses: actions/checkout@v7.0.1
         with:
           ref: main
+          fetch-depth: 0
 
-      - name: Resolve source revision
-        id: source
-        run: echo "short_sha=$(git rev-parse --short=7 HEAD)" >> "$GITHUB_OUTPUT"
+      - name: Check out upstream release tag
+        run: |
+          git remote add upstream https://github.com/www222fff/muse2api.git
+          git fetch --no-tags upstream "refs/tags/${{ matrix.tag }}:refs/tags/${{ matrix.tag }}"
+          git checkout --detach "refs/tags/${{ matrix.tag }}"
 
       - name: Set up QEMU
-        uses: docker/setup-qemu-action@v4
+        uses: docker/setup-qemu-action@v4.4.0
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v4
+        uses: docker/setup-buildx-action@v4.4.1
 
       - name: Log in to GHCR
-        uses: docker/login-action@v4
+        uses: docker/login-action@v4.8.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Generate image tags
+      - name: Generate image metadata
         id: meta
-        uses: docker/metadata-action@v6
+        uses: docker/metadata-action@v6.2.0
         with:
           images: ghcr.io/${{ github.repository }}
           tags: |
-            type=raw,value=latest
-            type=raw,value=main
-            type=raw,value=sha-${{ steps.source.outputs.short_sha }}
+            type=raw,value=${{ matrix.tag }}
 
-      - name: Build and push
-        uses: docker/build-push-action@v7
+      - name: Build and push multi-architecture image
+        uses: docker/build-push-action@v7.4.0
         with:
           context: .
           platforms: linux/amd64,linux/arm64
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
-          cache-from: type=gha,scope=muse2api
-          cache-to: type=gha,mode=max,scope=muse2api
+          cache-from: type=gha,scope=muse2api-${{ matrix.tag }}
+          cache-to: type=gha,mode=max,scope=muse2api-${{ matrix.tag }}
+
+  sync-tags:
+    name: Mirror successfully built tags to fork
+    needs: [detect-tags, build]
+    if: ${{ needs.detect-tags.outputs.tags != '[]' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Check out fork
+        uses: actions/checkout@v7.0.1
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - name: Mirror release tags
+        env:
+          TAGS_JSON: ${{ needs.detect-tags.outputs.tags }}
+        run: |
+          set -euo pipefail
+          git remote add upstream https://github.com/www222fff/muse2api.git
+
+          while IFS= read -r tag; do
+            [[ -z "$tag" ]] && continue
+            git fetch --no-tags upstream "refs/tags/$tag:refs/tags/$tag"
+            git push origin "refs/tags/$tag:refs/tags/$tag"
+          done < <(jq -r '.[]' <<< "$TAGS_JSON")
