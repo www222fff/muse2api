@@ -1,6 +1,8 @@
 name: Build new upstream tags
 
 on:
+  push:
+    branches: [main]
   schedule:
     # Forks do not receive upstream tag-push events. Poll, but build only
     # upstream tags whose ref/SHA is absent from .github/upstream-tags.json.
