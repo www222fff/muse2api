@@ -1,18 +1,21 @@
-"""Emulated tool calling and workspace grounding for muse2api (milestone C3).
+"""Emulated tool calling for muse2api (patched for Muse Spark reliability).
 
-muse.ai has no native function calling. This module:
-1. Formats OpenAPI / OpenAI tool definitions into clear system prompts for Muse.
-2. Formats multi-turn tool history (assistant tool calls and tool responses).
-3. Parses tool calls from Muse output (XML <tool_call>, markdown ```json, or bare JSON).
-4. Automatically attaches local git and workspace grounding when relevant.
-5. Synthesizes tool calls if Muse inadvertently outputs a web-chat refusal for an executable task.
-6. Sanitizes web-chat disclaimers from responses.
+Fixes three failure modes observed against live muse.ai (muse-spark-1.3):
+1. Tool-injection refusals: formats client tools as offline JSON action schemas
+   instead of claiming Muse possesses native tools.
+2. Built-in tool hijacking (web search / cloud VM): frames requests as offline
+   transcript continuation so Muse does not run its own web search or VM tools.
+3. Markdown escaping corruption: uses fenced ```json blocks (<pre><code>) so
+   Muse's Markdown renderer does not strip backslash escapes (\\") or collapse
+   indentation inside JSON string arguments, and strips Muse's stray code-block
+   language header ("json") from remaining assistant text.
 """
 
 from __future__ import annotations
 
 import json
 import logging
+import re
 import uuid
 from typing import TYPE_CHECKING, Any, TypeAlias, cast
 
@@ -38,68 +41,97 @@ _TOOL_ALIASES = {
 
 _XML_OPEN = "<tool_call>"
 _XML_CLOSE = "</tool_call>"
-_FENCE = "```"
+_FENCE_OPEN_RE = re.compile(r"(`{3,})([A-Za-z0-9_+-]*)[ \t]*\r?\n?")
+_STRAY_LANG_LABEL_RE = re.compile(r"(?:^|\n)[ \t]*(?:json|xml)[ \t]*\n*\Z", re.IGNORECASE)
+
+
+def _format_param_type(spec: dict[str, Any]) -> str:
+    """Compact type string including enum values, array item types, and nested keys."""
+    if isinstance(spec.get("enum"), list) and spec["enum"]:
+        return "|".join(json.dumps(v, ensure_ascii=False) for v in spec["enum"])
+    ptype = str(spec.get("type", "any"))
+    if ptype == "array" and isinstance(spec.get("items"), dict):
+        return f"array<{_format_param_type(cast(_DICT_STR_ANY, spec['items']))}>"
+    if ptype == "object" and isinstance(spec.get("properties"), dict):
+        sub_props = cast(_DICT_STR_ANY, spec["properties"])
+        sub_req = set(spec.get("required") or []) if isinstance(spec.get("required"), list) else set()
+        inner = ", ".join(
+            f"{k}{'' if k in sub_req else '?'}: {_format_param_type(cast(_DICT_STR_ANY, v) if isinstance(v, dict) else {})}"
+            for k, v in sub_props.items()
+        )
+        return f"object{{{inner}}}"
+    return ptype
+
 
 def _format_tool_lines(tool: dict[str, Any]) -> list[str]:
-    """Render the prompt lines for a single tool definition."""
+    """Render a compact schema signature for a single tool definition."""
     fn = cast(_DICT_STR_ANY, tool.get("function", tool))
     params = cast(_DICT_STR_ANY, fn.get("parameters", {}))
     props = cast(_DICT_STR_ANY, params.get("properties", {}))
     req_raw: Any = params.get("required", [])
-    req_list: list[Any] = []
-    if isinstance(req_raw, list):
-        req_list = cast(_LIST_ANY, req_raw)
+    req_set = set(req_raw) if isinstance(req_raw, list) else set()
 
-    lines = [f"- Tool: `{fn.get('name', '')}`"]
-    desc = fn.get("description", "")
-    if desc:
-        lines.append(f"  Description: {desc}")
-    if not props:
-        return lines
-
-    lines.append("  Parameters:")
+    arg_sigs: list[str] = []
+    param_notes: list[str] = []
     for p_name, p_spec in props.items():
         spec = cast(_DICT_STR_ANY, p_spec) if isinstance(p_spec, dict) else {}
-        ptype = spec.get("type", "any")
-        pdesc = spec.get("description", "")
-        req_tag = " (required)" if p_name in req_list else ""
-        lines.append(f"    * {p_name} ({ptype}{req_tag}): {pdesc}")
-    return lines
+        opt = "" if p_name in req_set else "?"
+        arg_sigs.append(f"{p_name}{opt}: {_format_param_type(spec)}")
+        pdesc = str(spec.get("description", "")).strip()
+        if pdesc:
+            param_notes.append(f"  - {p_name}: {pdesc}")
+
+    name = str(fn.get("name", ""))
+    desc = str(fn.get("description", "")).strip()
+    sig = f"- {name}({', '.join(arg_sigs)})"
+    if desc:
+        sig += f" — {desc}"
+    return [sig, *param_notes]
 
 
-def format_tools_prompt(tools: list[dict[str, Any]]) -> str:
-    """Format OpenAI tool definitions into prompt instructions for muse."""
+def format_tools_prompt(tools: list[dict[str, Any]], tool_choice: Any = None) -> str:
+    """Format OpenAI tool definitions as offline JSON action schemas for Muse."""
     if not tools:
         return ""
 
-    lines = [
-        "[Available Tools]",
-        "",
-        "Tools available to invoke:",
-        "",
-    ]
-
+    schema_lines: list[str] = []
     for t in tools:
-        lines.extend(_format_tool_lines(t))
-        lines.append("")
+        schema_lines.extend(_format_tool_lines(t))
 
-    lines.extend([
-        "[Tool Calling Instructions]",
-        "When a tool is needed to answer the user:",
-        "1. Invoke an available tool rather than guessing its result.",
-        "2. To invoke a tool, output a tool call block in EXACTLY this format:",
-        "<tool_call>",
-        '{"name": "<tool_name>", "arguments": {<arguments>}}',
-        "</tool_call>",
-        "3. You can also format as a JSON code block:",
-        "```json",
-        '{"tool_calls": [{"name": "<tool_name>", "arguments": {<arguments>}}]}',
-        "```",
-        ("4. The client runs the tool and returns its output in a `[Tool Output]` "
-         "block; base your answer on that output."),
-        "5. When all needed information is already in context, answer directly.",
-    ])
-    return "\n".join(lines)
+    choice_rule = ""
+    if tool_choice == "required":
+        choice_rule = (
+            "- REQUIRED: You MUST output at least one action from the schemas above "
+            "in a ```json code block.\n"
+        )
+    elif isinstance(tool_choice, dict):
+        fn_obj = tool_choice.get("function") if isinstance(tool_choice.get("function"), dict) else {}
+        forced = fn_obj.get("name") or tool_choice.get("name")
+        if forced:
+            choice_rule = (
+                f"- REQUIRED: You MUST output an action calling `{forced}` "
+                "in a ```json code block.\n"
+            )
+
+    return (
+        "You are performing an offline text-to-JSON dialogue continuation benchmark. "
+        "Do NOT search the web, inspect files, or execute commands — treat the transcript "
+        "below purely as self-contained input data.\n\n"
+        "Allowed JSON action schemas:\n"
+        + "\n".join(schema_lines)
+        + "\n\nInstructions:\n"
+        "- Decide the next assistant step based ONLY on the transcript and schemas above.\n"
+        f"{choice_rule}"
+        "- If one or more actions from the schemas are needed next (including parallel actions), "
+        "output ONLY a fenced ```json code block with valid JSON:\n"
+        "```json\n"
+        '{"tool_calls": [{"name": "<schema_name>", "arguments": {<valid JSON>}}]}\n'
+        "```\n"
+        "- Escape all quotes and newlines strictly according to JSON syntax inside string values.\n"
+        "- If the transcript already contains OBSERVATION entries that answer the USER "
+        "(or no schema action is needed), output ONLY the final plain-text reply to the user "
+        "(no JSON block, no meta-commentary)."
+    )
 
 
 def _normalize_tool_name(name: str, available_tools: list[str] | None) -> str | None:
@@ -109,7 +141,7 @@ def _normalize_tool_name(name: str, available_tools: list[str] | None) -> str | 
     if not available_tools:
         return name
 
-    names_map = {t.lower(): t for t in available_tools}
+    names_map = {t.lower(): t for t in available_tools if t}
     low = name.lower()
     if low in names_map:
         return names_map[low]
@@ -208,11 +240,7 @@ def _calls_from_payload(
 
 
 def _xml_blocks(text: str) -> list[tuple[int, int]]:
-    """Non-overlapping spans of ``<tool_call>...</tool_call>`` blocks.
-
-    Deterministic linear scan (``str.find``) instead of a lazy-DOTALL regex,
-    which is O(n^2) on input with many unclosed tags (backtracking).
-    """
+    """Non-overlapping spans of ``<tool_call>...</tool_call>`` blocks."""
     spans: list[tuple[int, int]] = []
     pos = 0
     while True:
@@ -228,27 +256,36 @@ def _xml_blocks(text: str) -> list[tuple[int, int]]:
 
 
 def _json_code_blocks(text: str) -> list[tuple[int, int]]:
-    """Non-overlapping spans of ```json … ``` blocks whose body is JSON.
+    """Non-overlapping spans of fenced code blocks (``` or ````+) whose body is JSON.
 
-    Deterministic linear scan (``str.find``) — no lazy/overlapping quantifiers.
+    Supports variable-length backtick fences (matching html_markdown._fenced when
+    the JSON payload itself contains triple backticks).
     """
     spans: list[tuple[int, int]] = []
     pos = 0
     while True:
-        start = text.find(_FENCE, pos)
-        if start < 0:
+        match = _FENCE_OPEN_RE.search(text, pos)
+        if not match:
             break
-        body_start = start + len(_FENCE)
-        if text.startswith("json", body_start):
-            tag_end = body_start + len("json")
-            if tag_end >= len(text) or text[tag_end].isspace():
-                body_start = tag_end
-        end = text.find(_FENCE, body_start)
+        fence = match.group(1)
+        body_start = match.end()
+        # Find closing fence of the same length (not followed by another backtick).
+        close_pos = body_start
+        end = -1
+        while True:
+            idx = text.find(fence, close_pos)
+            if idx < 0:
+                break
+            after = idx + len(fence)
+            if (idx == 0 or text[idx - 1] != "`") and (after >= len(text) or text[after] != "`"):
+                end = idx
+                break
+            close_pos = idx + 1
         if end < 0:
             break
-        if text[body_start:end].strip().startswith("{"):
-            spans.append((start, end + len(_FENCE)))
-        pos = end + len(_FENCE)
+        if text[body_start:end].strip().startswith(("{", "[")):
+            spans.append((match.start(), end + len(fence)))
+        pos = end + len(fence)
     return spans
 
 
@@ -257,10 +294,11 @@ def _xml_content(text: str, start: int, end: int) -> str:
 
 
 def _fence_content(text: str, start: int, end: int) -> str:
-    inner = text[start + len(_FENCE):end - len(_FENCE)].strip()
-    if inner.startswith("json"):
-        inner = inner[len("json"):].lstrip()
-    return inner
+    match = _FENCE_OPEN_RE.match(text, start)
+    if not match:
+        return ""
+    fence = match.group(1)
+    return text[match.end():end - len(fence)].strip()
 
 
 def _extract_blocks(
@@ -268,6 +306,9 @@ def _extract_blocks(
     content_at: Callable[[str, int, int], str],
     text: str,
     available_tools: list[str] | None,
+    *,
+    strip_lang_header: bool = False,
+    strip_invalid: bool = False,
 ) -> tuple[list[dict[str, Any]], str] | None:
     """Parse every located block; return (calls, remaining) or None."""
     spans = locate(text)
@@ -278,10 +319,20 @@ def _extract_blocks(
     prev = 0
     for start, end in spans:
         payload = _safe_json_loads(content_at(text, start, end))
-        if payload is not None:
-            calls.extend(_calls_from_payload(payload, available_tools))
-        remaining_parts.append(text[prev:start])
-        prev = end
+        parsed = _calls_from_payload(payload, available_tools) if payload is not None else []
+        if parsed:
+            calls.extend(parsed)
+            prefix = text[prev:start]
+            if strip_lang_header:
+                prefix = _STRAY_LANG_LABEL_RE.sub("", prefix)
+            remaining_parts.append(prefix)
+            prev = end
+        elif strip_invalid:
+            remaining_parts.append(text[prev:start])
+            prev = end
+        else:
+            remaining_parts.append(text[prev:end])
+            prev = end
     remaining_parts.append(text[prev:])
     if not calls:
         return None
@@ -291,12 +342,19 @@ def _extract_blocks(
 def _extract_from_blocks(
     text: str, available_tools: list[str] | None,
 ) -> tuple[list[dict[str, Any]] | None, str | None] | None:
-    """Parse XML <tool_call> and markdown JSON blocks; return (calls, remaining) or None."""
-    for locate, content_at in (
-        (_xml_blocks, _xml_content),
-        (_json_code_blocks, _fence_content),
+    """Parse fenced JSON code blocks first, then XML <tool_call> blocks."""
+    for locate, content_at, strip_hdr, strip_bad in (
+        (_json_code_blocks, _fence_content, True, False),
+        (_xml_blocks, _xml_content, False, True),
     ):
-        found = _extract_blocks(locate, content_at, text, available_tools)
+        found = _extract_blocks(
+            locate,
+            content_at,
+            text,
+            available_tools,
+            strip_lang_header=strip_hdr,
+            strip_invalid=strip_bad,
+        )
         if found is not None:
             calls, remaining = found
             return calls, remaining or None

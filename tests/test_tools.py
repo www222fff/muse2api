@@ -5,7 +5,7 @@ import json
 import pytest
 from fastapi.testclient import TestClient
 
-from muse2api.core.prompt import flatten_messages
+from muse2api.core.prompt import flatten_messages, followup_text
 from muse2api.core.tools import extract_tool_calls, format_tools_prompt
 
 
@@ -29,8 +29,9 @@ def test_format_tools_prompt():
     prompt = format_tools_prompt(tools)
     assert "terminal" in prompt
     assert "Execute a shell command" in prompt
-    assert "command (string (required))" in prompt
-    assert "<tool_call>" in prompt
+    assert "command: string" in prompt
+    assert "```json" in prompt
+    assert '"tool_calls"' in prompt
 
 
 def test_extract_tool_calls_xml():
@@ -193,11 +194,73 @@ def test_flatten_messages_with_tools():
         },
     ]
     flat = flatten_messages(messages, tools=tools)
-    assert "Available Tools" in flat.text
-    assert "<tool_call>" in flat.text
+    assert "Allowed JSON action schemas" in flat.text
+    assert "```json" in flat.text
     assert "git status" in flat.text
-    assert "[Tool Output (terminal)]" in flat.text
+    assert "OBSERVATION (terminal):" in flat.text
     assert "On branch main" in flat.text
+
+
+def test_extract_tool_calls_strips_muse_lang_header():
+    text = (
+        "json\n\n```\n"
+        '{"tool_calls": [{"name": "terminal", "arguments": {"command": "git status"}}]}\n'
+        "```"
+    )
+    calls, remaining = extract_tool_calls(text, ["terminal"])
+    assert calls is not None
+    assert len(calls) == 1
+    assert calls[0]["function"]["name"] == "terminal"
+    assert remaining is None
+
+
+def test_extract_tool_calls_four_backtick_fence():
+    text = (
+        "json\n\n````\n"
+        '{"tool_calls": [{"name": "write_file", "arguments": '
+        '{"path": "README.md", "content": "Example:\\n```py\\nprint(1)\\n```"}}]}\n'
+        "````"
+    )
+    calls, remaining = extract_tool_calls(text, ["write_file"])
+    assert calls is not None
+    assert len(calls) == 1
+    assert calls[0]["function"]["name"] == "write_file"
+    args = json.loads(calls[0]["function"]["arguments"])
+    assert "```py" in args["content"]
+    assert remaining is None
+
+
+def test_followup_text_never_skips_tool_turns():
+    prev = [("user", "check status")]
+    incoming = [
+        ("user", "check status"),
+        ("assistant", '{"tool_calls": [{"name": "terminal", "arguments": {}}]}'),
+        ("tool", "[Tool Output (terminal)]\nok"),
+        ("user", "summarize that"),
+    ]
+    assert followup_text(prev, incoming) is None
+
+
+def test_api_tool_choice_none_suppresses_tools(
+    client: TestClient, auth: dict[str, str], monkeypatch: pytest.MonkeyPatch,
+):
+    captured: list[str] = []
+
+    async def mock_complete(account, req):
+        captured.append(req.prompt)
+        return "45"
+
+    monkeypatch.setattr(getattr(client.app, "state").services.gateway.driver, "chat_complete", mock_complete)
+    r = client.post("/v1/chat/completions", headers=auth, json={
+        "messages": [{"role": "user", "content": "What is 15 * 3?"}],
+        "tools": [{"type": "function", "function": {"name": "terminal"}}],
+        "tool_choice": "none",
+    })
+    assert r.status_code == 200
+    body = r.json()
+    assert body["choices"][0]["finish_reason"] == "stop"
+    assert body["choices"][0]["message"]["content"] == "45"
+    assert captured == ["What is 15 * 3?"]
 
 
 def test_api_tool_calling_non_stream(client: TestClient, auth: dict[str, str], monkeypatch: pytest.MonkeyPatch):

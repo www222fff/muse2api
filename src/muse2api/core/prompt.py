@@ -1,8 +1,8 @@
 """Convert OpenAI-style message lists into a single prompt for the muse web chat.
 
-muse.ai's web UI is a single text box, so multi-turn context and system prompts
-are serialised into one message. Image parts are extracted separately so that
-drivers can attach them as files.
+Patched to render tool-enabled conversations as an offline text-to-JSON
+dialogue continuation transcript, avoiding Muse Spark tool refusals, built-in
+web-search/VM hijacking, and Markdown quote-escaping corruption.
 """
 
 from __future__ import annotations
@@ -62,19 +62,24 @@ def _content_to_text(content: Any, images: list[str]) -> str:
     return "\n".join(p for p in parts if p)
 
 
-def _tool_call_text(tc: Any) -> str | None:
-    """Render a single tool_call entry as an XML tool-call line."""
+def _tool_call_obj(tc: Any) -> dict[str, Any] | None:
+    """Extract a normalized {name, arguments} dict from an OpenAI tool_call entry."""
     if not isinstance(tc, dict):
         return None
     fn = cast(dict[str, Any], tc).get("function", {})
     fn_dict = cast(dict[str, Any], fn) if isinstance(fn, dict) else None
     if fn_dict is None:
         return None
-    name = fn_dict.get("name", "")
-    args = fn_dict.get("arguments", "{}")
-    if isinstance(args, dict):
-        args = json.dumps(args, ensure_ascii=False)
-    return f'<tool_call>\n{{"name": "{name}", "arguments": {args}}}\n</tool_call>'
+    name = str(fn_dict.get("name", ""))
+    raw_args = fn_dict.get("arguments", "{}")
+    if isinstance(raw_args, str):
+        try:
+            args: Any = json.loads(raw_args)
+        except (ValueError, TypeError):
+            args = raw_args
+    else:
+        args = raw_args
+    return {"name": name, "arguments": args}
 
 
 def _message_to_text(msg: dict[str, Any], images: list[str]) -> str:
@@ -87,10 +92,9 @@ def _message_to_text(msg: dict[str, Any], images: list[str]) -> str:
         parts.append(content_text)
 
     if isinstance(tool_calls, list):
-        for tc in cast(list[Any], tool_calls):
-            line = _tool_call_text(tc)
-            if line is not None:
-                parts.append(line)
+        calls = [c for tc in cast(list[Any], tool_calls) if (c := _tool_call_obj(tc)) is not None]
+        if calls:
+            parts.append(json.dumps({"tool_calls": calls}, ensure_ascii=False))
 
     if role == "tool":
         name = msg.get("name") or msg.get("tool_call_id") or "tool"
@@ -115,13 +119,16 @@ def followup_text(previous: list[tuple[str, str]], incoming: list[tuple[str, str
 
     Returns only the new user text. ``None`` means the histories do not line up, so the
     caller must open a fresh thread and send the full prompt instead.
+
+    Never skips ``tool`` turns: if new tool outputs were appended, returns ``None`` so
+    the full prompt including the tool results is sent.
     """
     if not previous or len(incoming) <= len(previous):
         return None
     if incoming[: len(previous)] != list(previous):
         return None
     extra = list(incoming[len(previous) :])
-    while extra and extra[0][0] in ("assistant", "tool"):
+    while extra and extra[0][0] == "assistant":
         extra = extra[1:]
     user_text: list[str] = []
     for role, text in extra:
@@ -140,12 +147,9 @@ def _is_verbatim_single_turn(turns: list[tuple[str, str]], tool_section: str) ->
     )
 
 
-def _render_blocks(turns: list[tuple[str, str]], tool_section: str) -> list[str]:
-    """Render the full multi-turn prompt block list."""
+def _render_blocks(turns: list[tuple[str, str]]) -> list[str]:
+    """Render standard multi-turn prompt blocks (no tools)."""
     blocks: list[str] = []
-    if tool_section:
-        blocks.append(f"[System]\n{tool_section}")
-
     for role, text in turns:
         label = ROLE_LABELS.get(role, role.title())
         blocks.append(f"[{label}]\n{text}")
@@ -153,18 +157,67 @@ def _render_blocks(turns: list[tuple[str, str]], tool_section: str) -> list[str]
     blocks.append(
         "[Instruction]\n"
         "Continue the conversation above and reply as the Assistant to the last User message. "
-        "If tool execution results are present in [Tool Result] above, formulate a comprehensive "
-        "summary of the tool results for the user. Do not repeat web-sandbox disclaimers. "
-        "If another tool call is needed, format it as specified. Output only the reply.",
+        "Output only the reply.",
     )
     return blocks
+
+
+def _render_tool_transcript(
+    messages: list[dict[str, Any]],
+    images: list[str],
+    tool_section: str,
+) -> str:
+    """Render a tool-enabled conversation as a self-contained offline transcript."""
+    lines: list[str] = []
+    for msg in messages:
+        role = msg.get("role", "user")
+        content_text = _content_to_text(msg.get("content"), images).strip()
+        tool_calls = msg.get("tool_calls")
+
+        if role in ("system", "developer"):
+            if content_text:
+                lines.append(f"SYSTEM: {content_text}")
+        elif role == "user":
+            if content_text:
+                lines.append(f"USER: {content_text}")
+        elif role == "assistant":
+            if content_text:
+                lines.append(f"ASSISTANT: {content_text}")
+            if isinstance(tool_calls, list):
+                calls = [
+                    c for tc in cast(list[Any], tool_calls)
+                    if (c := _tool_call_obj(tc)) is not None
+                ]
+                if calls:
+                    lines.append(
+                        "ASSISTANT_JSON: "
+                        + json.dumps({"tool_calls": calls}, ensure_ascii=False),
+                    )
+        elif role == "tool":
+            name = msg.get("name") or msg.get("tool_call_id") or "tool"
+            lines.append(f"OBSERVATION ({name}): {content_text}")
+        elif content_text:
+            lines.append(f"{role.upper()}: {content_text}")
+
+    if not lines:
+        return ""
+
+    transcript = "\n".join(lines)
+    return f'{tool_section}\n\nTranscript:\n"""\n{transcript}\n"""'
 
 
 def flatten_messages(
     messages: list[dict[str, Any]],
     tools: list[dict[str, Any]] | None = None,
+    tool_choice: Any = None,
 ) -> FlatPrompt:
     images: list[str] = []
+
+    if tools:
+        tool_section = format_tools_prompt(tools, tool_choice=tool_choice)
+        rendered = _render_tool_transcript(messages, images, tool_section)
+        return FlatPrompt(text=rendered, images=images)
+
     turns: list[tuple[str, str]] = []
     for msg in messages:
         role = msg.get("role", "user")
@@ -175,22 +228,17 @@ def flatten_messages(
     if not turns:
         return FlatPrompt(text="", images=images)
 
-    tool_section = format_tools_prompt(tools) if tools else ""
-
-    # The muse web chat has no system role, so system/developer messages are
-    # folded, in order, into a delimited block that leads the prompt; buried
-    # mid-transcript as "[System]" turns they were ignored by the model.
     system = [text for role, text in turns if role in ("system", "developer")]
     rest = [(role, text) for role, text in turns if role not in ("system", "developer")]
     instructions = ""
     if system:
         instructions = "<system_instructions>\n" + "\n\n".join(system) + "\n</system_instructions>"
 
-    if not rest and not tool_section:
+    if not rest:
         return FlatPrompt(text=instructions, images=images)
 
-    if _is_verbatim_single_turn(rest, tool_section):
+    if _is_verbatim_single_turn(rest, ""):
         body = rest[0][1]
     else:
-        body = "\n\n".join(_render_blocks(rest, tool_section))
+        body = "\n\n".join(_render_blocks(rest))
     return FlatPrompt(text=f"{instructions}\n\n{body}" if instructions else body, images=images)
