@@ -150,18 +150,25 @@ async def import_accounts(body: AccountsImportRequest,
 async def update_account(account_id: str, body: AccountUpdate,
                          svc: Annotated[Services, Depends(get_services)]) -> dict[str, Any]:
     acc = _get(svc, account_id)
+    release = False
     if body.label is not None:
         acc.label = body.label
     if body.enabled is not None:
+        release = acc.enabled and not body.enabled
         acc.enabled = body.enabled
     if body.cookies is not None:
-        acc.cookies = {k: v for k, v in body.cookies.items() if v}
+        cookies = {k: v for k, v in body.cookies.items() if v}
+        # Open tabs still carry the old cookies: let new ones load the fresh set.
+        release = release or cookies != acc.cookies
+        acc.cookies = cookies
         # Fresh cookies give an invalid account another chance.
         acc.status = AccountStatus.ACTIVE
         acc.last_error = None
     if body.cookie_expires is not None:
         acc.cookie_expires = body.cookie_expires
     await svc.pool.upsert(acc)
+    if release:
+        await svc.driver.release_account(acc.id)
     return {"account": acc.public()}
 
 
@@ -170,6 +177,8 @@ async def delete_account(account_id: str, svc: Annotated[Services, Depends(get_s
     if not await svc.pool.remove(account_id):
         message = f"account '{account_id}' not found"
         raise NotFound(message)
+    # Without this the account's tabs, browser context and warm-up task outlive it.
+    await svc.driver.release_account(account_id)
     return {"deleted": account_id}
 
 
