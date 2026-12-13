@@ -35,8 +35,17 @@ def _sse(payload: dict[str, Any] | str) -> bytes:
     return f"data: {data}\n\n".encode()
 
 
+def _effective_tools(body: ChatCompletionRequest) -> list[dict[str, Any]] | None:
+    """Honor ``tool_choice="none"`` by suppressing tool schemas and extraction."""
+    if not body.tools or body.tool_choice == "none":
+        return None
+    return body.tools
+
+
 async def _build_chat_request(request: Request, body: ChatCompletionRequest,
-                              svc: Services, flat: FlatPrompt) -> tuple[ChatRequest, asyncio.Event]:
+                              svc: Services, flat: FlatPrompt,
+                              tools: list[dict[str, Any]] | None,
+                              ) -> tuple[ChatRequest, asyncio.Event]:
     """Assemble the upstream ChatRequest from the flattened message payload."""
     images = [InputImage(*(await load_image_ref(ref))) for ref in flat.images]
     cancel = asyncio.Event()
@@ -49,7 +58,7 @@ async def _build_chat_request(request: Request, body: ChatCompletionRequest,
         # Requests with tools are never continued on an existing thread: a
         # follow-up sends only the new user text, which would drop both the
         # agent-step framing and any function output in between.
-        conversation_hint=None if body.tools else conversation_key(request, body.user),
+        conversation_hint=None if tools else conversation_key(request, body.user),
         turns=message_turns([m.model_dump() for m in body.messages]),
         cancel=cancel,
     )
@@ -179,8 +188,8 @@ async def _collect_first(stream: AsyncIterator[str], svc: Services) -> tuple[str
             pending.cancel()
 
 
-def _available_tool_names(body: ChatCompletionRequest) -> list[str]:
-    return [t.get("function", t).get("name") for t in (body.tools or [])]
+def _available_tool_names(tools: list[dict[str, Any]] | None) -> list[str]:
+    return [t.get("function", t).get("name") for t in (tools or [])]
 
 
 def _message_has_tool_run(m: Any) -> bool:
@@ -219,12 +228,13 @@ def _last_user_query_from_body(body: ChatCompletionRequest) -> str:
 
 
 def _non_streaming(text: str, body: ChatCompletionRequest,
+                   tools: list[dict[str, Any]] | None,
                    flat: FlatPrompt, ids: _CompletionIds) -> dict[str, Any]:
     """Non-streaming completion, with optional tool-call reconstruction."""
     user_q = _last_user_query_from_body(body)
-    if body.tools:
+    if tools:
         tool_calls, remaining = extract_tool_calls(
-            text, _available_tool_names(body), user_query=user_q,
+            text, _available_tool_names(tools), user_query=user_q,
         )
         if tool_calls:
             return _tool_calls_payload(ids, remaining or "", tool_calls, flat.text)
@@ -237,16 +247,21 @@ async def chat_completions(body: ChatCompletionRequest, request: Request,
     request.state.model = body.model  # logged even if it does not resolve
     spec = resolve_model(body.model, "chat")
     request.state.model = body.model or spec.id
+    tools = _effective_tools(body)
     user_q = _last_user_query_from_body(body)
-    tool_names = _available_tool_names(body)
-    log.info("chat_completions: stream=%s, tools=%s, user_q=%r, msgs=%d",
-             body.stream, tool_names, user_q, len(body.messages))
-    flat = flatten_messages([m.model_dump() for m in body.messages], tools=body.tools)
+    tool_names = _available_tool_names(tools)
+    log.info("chat_completions: stream=%s, tools=%s, tool_choice=%r, user_q=%r, msgs=%d",
+             body.stream, tool_names, body.tool_choice, user_q, len(body.messages))
+    flat = flatten_messages(
+        [m.model_dump() for m in body.messages],
+        tools=tools,
+        tool_choice=body.tool_choice,
+    )
     if not flat.text and not flat.images:
         message = "messages contain no text or images"
         raise InvalidRequest(message)
 
-    req, cancel = await _build_chat_request(request, body, svc, flat)
+    req, cancel = await _build_chat_request(request, body, svc, flat, tools)
     completion_id = "chatcmpl-" + uuid.uuid4().hex[:24]
     created = int(time.time())
     model_name = body.model or spec.id
@@ -254,9 +269,12 @@ async def chat_completions(body: ChatCompletionRequest, request: Request,
     ids = _CompletionIds(completion_id, created, model_name)
     if not body.stream:
         # The driver's final reply text itself, not a join of streamed deltas.
-        return _non_streaming(await svc.gateway.chat_complete(req), body, flat, ids)
+        return _non_streaming(await svc.gateway.chat_complete(req), body, tools, flat, ids)
 
-    return await _streaming(svc.gateway.chat_stream(req), _StreamCtx(svc, body, flat, ids, cancel))
+    return await _streaming(
+        svc.gateway.chat_stream(req),
+        _StreamCtx(svc, body, tools, flat, ids, cancel),
+    )
 
 
 @dataclass(frozen=True)
@@ -272,6 +290,7 @@ class _StreamCtx:
     """Bundle passed to the streaming SSE builders."""
     svc: Services
     body: ChatCompletionRequest
+    tools: list[dict[str, Any]] | None
     flat: FlatPrompt
     ids: _CompletionIds
     cancel: asyncio.Event
@@ -296,7 +315,7 @@ async def _stream_tools(stream: AsyncIterator[str], ctx: _StreamCtx,
     log.info("_stream_tools: produced len=%d, user_q=%r, text_preview=%r",
              len(produced), user_q, produced[:100])
     tool_calls, remaining = extract_tool_calls(
-        produced, _available_tool_names(ctx.body), user_query=user_q,
+        produced, _available_tool_names(ctx.tools), user_query=user_q,
     )
     if tool_calls:
         yield _tool_calls_chunk(ctx.ids.completion_id, ctx.ids.created, ctx.ids.model_name,
@@ -334,7 +353,7 @@ async def _stream_events(stream: AsyncIterator[str], ctx: _StreamCtx,
             first, heartbeats = await _collect_first(stream, ctx.svc)
             for beat in heartbeats:
                 yield beat
-        if ctx.body.tools:
+        if ctx.tools:
             async for ev in _stream_tools(stream, ctx, first):
                 yield ev
         else:

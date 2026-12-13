@@ -11,7 +11,7 @@ import json
 from dataclasses import dataclass, field
 from typing import Any, cast
 
-from .tools import AGENT_STEP_INSTRUCTIONS, AGENT_STEP_PREAMBLE, format_tools_prompt
+from .tools import AGENT_STEP_PREAMBLE, agent_step_instructions, format_tools_prompt
 
 ROLE_LABELS = {
     "system": "System",
@@ -62,19 +62,24 @@ def _content_to_text(content: Any, images: list[str]) -> str:
     return "\n".join(p for p in parts if p)
 
 
-def _tool_call_text(tc: Any) -> str | None:
-    """Render a single tool_call entry as an XML tool-call line."""
+def _tool_call_obj(tc: Any) -> dict[str, Any] | None:
+    """Extract a normalized {name, arguments} dict from an OpenAI tool_call entry."""
     if not isinstance(tc, dict):
         return None
     fn = cast(dict[str, Any], tc).get("function", {})
     fn_dict = cast(dict[str, Any], fn) if isinstance(fn, dict) else None
     if fn_dict is None:
         return None
-    name = fn_dict.get("name", "")
-    args = fn_dict.get("arguments", "{}")
-    if isinstance(args, dict):
-        args = json.dumps(args, ensure_ascii=False)
-    return f'<tool_call>\n{{"name": "{name}", "arguments": {args}}}\n</tool_call>'
+    name = str(fn_dict.get("name", ""))
+    raw_args = fn_dict.get("arguments", "{}")
+    if isinstance(raw_args, str):
+        try:
+            args: Any = json.loads(raw_args)
+        except (ValueError, TypeError):
+            args = raw_args
+    else:
+        args = raw_args
+    return {"name": name, "arguments": args}
 
 
 def _message_to_text(msg: dict[str, Any], images: list[str]) -> str:
@@ -87,10 +92,9 @@ def _message_to_text(msg: dict[str, Any], images: list[str]) -> str:
         parts.append(content_text)
 
     if isinstance(tool_calls, list):
-        for tc in cast(list[Any], tool_calls):
-            line = _tool_call_text(tc)
-            if line is not None:
-                parts.append(line)
+        calls = [c for tc in cast(list[Any], tool_calls) if (c := _tool_call_obj(tc)) is not None]
+        if calls:
+            parts.append(json.dumps({"tool_calls": calls}, ensure_ascii=False))
 
     if role == "tool":
         name = msg.get("name") or msg.get("tool_call_id") or "tool"
@@ -115,13 +119,16 @@ def followup_text(previous: list[tuple[str, str]], incoming: list[tuple[str, str
 
     Returns only the new user text. ``None`` means the histories do not line up, so the
     caller must open a fresh thread and send the full prompt instead.
+
+    Never skips ``tool`` turns: appended tool outputs must reach the model, so
+    their presence forces the full prompt rather than a bare user follow-up.
     """
     if not previous or len(incoming) <= len(previous):
         return None
     if incoming[: len(previous)] != list(previous):
         return None
     extra = list(incoming[len(previous) :])
-    while extra and extra[0][0] in ("assistant", "tool"):
+    while extra and extra[0][0] == "assistant":
         extra = extra[1:]
     user_text: list[str] = []
     for role, text in extra:
@@ -143,12 +150,11 @@ def _is_verbatim_single_turn(turns: list[tuple[str, str]], tool_section: str) ->
 AGENT_ROLE_LABELS = {
     "user": "User",
     "assistant": "Agent",
-    "tool": "Function output",
 }
 
 
 def _render_agent_step(system: list[str], turns: list[tuple[str, str]],
-                       tool_section: str) -> str:
+                       tool_section: str, tool_choice: Any = None) -> str:
     """Third-person prompt for requests with tools (see ``AGENT_STEP_PREAMBLE``).
 
     The client's system prompt ("You are X ...") is quoted as the agent's
@@ -159,10 +165,12 @@ def _render_agent_step(system: list[str], turns: list[tuple[str, str]],
         blocks.append("[Agent instructions]\n" + "\n\n".join(system))
     blocks.append(tool_section)
     conversation = [
-        f"[{AGENT_ROLE_LABELS.get(role, role.title())}]\n{text}" for role, text in turns
+        # Tool turns already carry their function name in "[Tool Output (name)]".
+        text if role == "tool" else f"[{AGENT_ROLE_LABELS.get(role, role.title())}]\n{text}"
+        for role, text in turns
     ]
     blocks.append("[Conversation the program is handling]\n\n" + "\n\n".join(conversation))
-    blocks.append(AGENT_STEP_INSTRUCTIONS)
+    blocks.append(agent_step_instructions(tool_choice))
     return "\n\n".join(blocks)
 
 
@@ -176,9 +184,7 @@ def _render_blocks(turns: list[tuple[str, str]]) -> list[str]:
     blocks.append(
         "[Instruction]\n"
         "Continue the conversation above and reply as the Assistant to the last User message. "
-        "If tool execution results are present in [Tool Result] above, formulate a comprehensive "
-        "summary of the tool results for the user. Do not repeat web-sandbox disclaimers. "
-        "If another tool call is needed, format it as specified. Output only the reply.",
+        "Output only the reply.",
     )
     return blocks
 
@@ -186,6 +192,7 @@ def _render_blocks(turns: list[tuple[str, str]]) -> list[str]:
 def flatten_messages(
     messages: list[dict[str, Any]],
     tools: list[dict[str, Any]] | None = None,
+    tool_choice: Any = None,
 ) -> FlatPrompt:
     images: list[str] = []
     turns: list[tuple[str, str]] = []
@@ -203,7 +210,9 @@ def flatten_messages(
     rest = [(role, text) for role, text in turns if role not in ("system", "developer")]
 
     if tool_section:
-        return FlatPrompt(text=_render_agent_step(system, rest, tool_section), images=images)
+        return FlatPrompt(
+            text=_render_agent_step(system, rest, tool_section, tool_choice), images=images,
+        )
 
     # The muse web chat has no system role, so system/developer messages are
     # folded, in order, into a delimited block that leads the prompt; buried

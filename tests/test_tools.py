@@ -6,7 +6,7 @@ from typing import Any
 import pytest
 from fastapi.testclient import TestClient
 
-from muse2api.core.prompt import flatten_messages
+from muse2api.core.prompt import flatten_messages, followup_text
 from muse2api.core.tools import (
     AGENT_STEP_INSTRUCTIONS,
     AGENT_STEP_PREAMBLE,
@@ -35,8 +35,38 @@ def test_format_tools_prompt():
     prompt = format_tools_prompt(tools)
     assert "terminal" in prompt
     assert "Execute a shell command" in prompt
-    assert "command (string (required))" in prompt
+    assert "- terminal(command: string) — Execute a shell command" in prompt
+    assert "  - command: The command to run" in prompt
     assert prompt.startswith("[Functions the program can run]")
+
+
+def test_format_tools_prompt_compact_nested_schema():
+    tools = [{
+        "type": "function",
+        "function": {
+            "name": "create_ticket",
+            "description": "Create a ticket",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "priority": {"type": "string", "enum": ["low", "high"]},
+                    "tags": {"type": "array", "items": {"type": "string"}},
+                    "owner": {
+                        "type": "object",
+                        "properties": {"id": {"type": "integer"}, "name": {"type": "string"}},
+                        "required": ["id"],
+                    },
+                    "due": {"anyOf": [{"type": "string"}, {"type": "null"}]},
+                },
+                "required": ["priority", "owner"],
+            },
+        },
+    }]
+    prompt = format_tools_prompt(tools)
+    assert 'priority: "low"|"high"' in prompt
+    assert "tags?: array<string>" in prompt
+    assert "owner: object{id: integer, name?: string}" in prompt
+    assert "due?: string|null" in prompt
 
 
 def test_extract_tool_calls_xml():
@@ -166,6 +196,20 @@ def test_extract_tool_calls_unclosed_json_fence_ignored():
     assert calls[0]["function"]["name"] == "terminal"
 
 
+def test_extract_tool_calls_mixed_fence_and_xml_in_order():
+    text = (
+        "<tool_call>{\"name\": \"terminal\", \"arguments\": {\"command\": \"pwd\"}}</tool_call>\n"
+        "then\n"
+        "```json\n"
+        '{"tool_calls": [{"name": "read_file", "arguments": {"path": "README.md"}}]}\n'
+        "```"
+    )
+    calls, remaining = extract_tool_calls(text, ["terminal", "read_file"])
+    assert calls is not None
+    assert [c["function"]["name"] for c in calls] == ["terminal", "read_file"]
+    assert remaining == "then"
+
+
 def test_extract_tool_calls_bare_json():
     text = '{"name": "bash", "arguments": {"command": "ls -la"}}'
     calls, remaining = extract_tool_calls(text, ["terminal"])
@@ -200,9 +244,10 @@ def test_flatten_messages_with_tools():
     ]
     flat = flatten_messages(messages, tools=tools)
     assert "[Functions the program can run]" in flat.text
-    assert "<tool_call>" in flat.text
-    assert "git status" in flat.text
+    assert '{"tool_calls": [{"name": "terminal", "arguments": {"command": "git status"}}]}' in flat.text
+    assert "<tool_call>" not in flat.text
     assert "[Tool Output (terminal)]" in flat.text
+    assert "[Function output]" not in flat.text
     assert "On branch main" in flat.text
 
 
@@ -317,6 +362,71 @@ def test_tool_requests_never_continue_a_thread(
     client.post("/v1/chat/completions", headers=auth, json={"messages": msgs, "user": "u1"})
     assert seen[0].conversation_hint is None
     assert seen[1].conversation_hint is not None
+
+
+def test_extract_tool_calls_four_backtick_fence():
+    text = (
+        "json\n\n````\n"
+        '{"tool_calls": [{"name": "write_file", "arguments": '
+        '{"path": "README.md", "content": "Example:\\n```py\\nprint(1)\\n```"}}]}\n'
+        "````"
+    )
+    calls, remaining = extract_tool_calls(text, ["write_file"])
+    assert calls is not None
+    assert len(calls) == 1
+    assert calls[0]["function"]["name"] == "write_file"
+    args = json.loads(calls[0]["function"]["arguments"])
+    assert "```py" in args["content"]
+    assert remaining is None
+
+
+def test_followup_text_never_skips_tool_turns():
+    prev = [("user", "check status")]
+    incoming = [
+        ("user", "check status"),
+        ("assistant", '{"tool_calls": [{"name": "terminal", "arguments": {}}]}'),
+        ("tool", "[Tool Output (terminal)]\nok"),
+        ("user", "summarize that"),
+    ]
+    assert followup_text(prev, incoming) is None
+
+
+@pytest.mark.parametrize("tool_choice,expected", [
+    ("required", "You must call at least one listed function next."),
+    ({"type": "function", "function": {"name": "terminal"}}, "You must call `terminal` next."),
+])
+def test_tool_choice_required_is_in_final_instructions(tool_choice, expected):
+    flat = flatten_messages(
+        [{"role": "user", "content": "x" * 5000}], tools=_TERMINAL, tool_choice=tool_choice,
+    )
+    tail = flat.text[flat.text.index("[Next step]"):]
+    assert expected in tail
+    assert "Otherwise" not in tail
+
+
+def test_api_tool_choice_none_suppresses_tools(
+    client: TestClient, auth: dict[str, str], monkeypatch: pytest.MonkeyPatch,
+):
+    captured: list[Any] = []
+
+    async def mock_complete(account, req):
+        captured.append(req)
+        return "45"
+
+    monkeypatch.setattr(getattr(client.app, "state").services.gateway.driver, "chat_complete", mock_complete)
+    r = client.post("/v1/chat/completions", headers=auth, json={
+        "messages": [{"role": "user", "content": "What is 15 * 3?"}],
+        "tools": [{"type": "function", "function": {"name": "terminal"}}],
+        "tool_choice": "none",
+        "user": "u1",
+    })
+    assert r.status_code == 200
+    body = r.json()
+    assert body["choices"][0]["finish_reason"] == "stop"
+    assert body["choices"][0]["message"]["content"] == "45"
+    assert [req.prompt for req in captured] == ["What is 15 * 3?"]
+    # tool_choice="none" is a plain chat request, so thread affinity still applies.
+    assert captured[0].conversation_hint is not None
 
 
 def test_api_tool_calling_non_stream(client: TestClient, auth: dict[str, str], monkeypatch: pytest.MonkeyPatch):

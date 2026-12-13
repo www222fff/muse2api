@@ -1,23 +1,19 @@
-"""Emulated tool calling and workspace grounding for muse2api (milestone C3).
+"""Emulated tool calling for muse2api.
 
-muse.ai has no native function calling. This module:
-1. Formats OpenAPI / OpenAI tool definitions into clear system prompts for Muse.
-2. Formats multi-turn tool history (assistant tool calls and tool responses).
-3. Parses tool calls from Muse output (XML <tool_call>, markdown ```json, or bare JSON).
-4. Automatically attaches local git and workspace grounding when relevant.
-5. Synthesizes tool calls if Muse inadvertently outputs a web-chat refusal for an executable task.
-6. Sanitizes web-chat disclaimers from responses.
+muse.ai has no native function calling for client tools. This module renders
+compact function schemas for an external-agent-step prompt and parses the
+model's fenced-JSON reply back into OpenAI-style tool calls. Fenced JSON also
+avoids Markdown stripping backslash escapes or collapsing indentation inside
+string arguments; XML and bare/inline JSON remain parser fallbacks.
 """
 
 from __future__ import annotations
 
 import json
 import logging
+import re
 import uuid
-from typing import TYPE_CHECKING, Any, TypeAlias, cast
-
-if TYPE_CHECKING:
-    from collections.abc import Callable
+from typing import Any, TypeAlias, cast
 
 log = logging.getLogger(__name__)
 
@@ -38,7 +34,8 @@ _TOOL_ALIASES = {
 
 _XML_OPEN = "<tool_call>"
 _XML_CLOSE = "</tool_call>"
-_FENCE = "```"
+_FENCE_OPEN_RE = re.compile(r"(`{3,})([A-Za-z0-9_+-]*)[ \t]*\r?\n?")
+_STRAY_LANG_LABEL_RE = re.compile(r"(?:^|\n)[ \t]*(?:json|xml)[ \t]*\n*\Z", re.IGNORECASE)
 # muse.ai draws a code block's language as a separate header label, so the
 # page text reads "json\n\n```\n{...}\n```" -- the label is not part of the reply.
 _LANGUAGE_LABELS = ("json",)
@@ -53,31 +50,60 @@ def _drop_language_label(segment: str) -> str:
         return head
     return segment
 
+
+def _format_param_type(spec: dict[str, Any]) -> str:
+    """Compact type string, including enums and nested array/object schemas."""
+    if isinstance(spec.get("enum"), list) and spec["enum"]:
+        return "|".join(json.dumps(v, ensure_ascii=False) for v in spec["enum"])
+    for key, joiner in (("anyOf", "|"), ("oneOf", "|"), ("allOf", "&")):
+        variants = spec.get(key)
+        if isinstance(variants, list) and variants:
+            return joiner.join(
+                _format_param_type(cast(_DICT_STR_ANY, v) if isinstance(v, dict) else {})
+                for v in variants
+            )
+    ptype = spec.get("type", "any")
+    if isinstance(ptype, list):
+        return "|".join(str(t) for t in ptype) or "any"
+    ptype = str(ptype)
+    if ptype == "array" and isinstance(spec.get("items"), dict):
+        return f"array<{_format_param_type(cast(_DICT_STR_ANY, spec['items']))}>"
+    if ptype == "object" and isinstance(spec.get("properties"), dict):
+        sub_props = cast(_DICT_STR_ANY, spec["properties"])
+        sub_req = set(spec.get("required") or []) if isinstance(spec.get("required"), list) else set()
+        inner = ", ".join(
+            f"{k}{'' if k in sub_req else '?'}: "
+            f"{_format_param_type(cast(_DICT_STR_ANY, v) if isinstance(v, dict) else {})}"
+            for k, v in sub_props.items()
+        )
+        return f"object{{{inner}}}"
+    return ptype
+
+
 def _format_tool_lines(tool: dict[str, Any]) -> list[str]:
-    """Render the prompt lines for a single tool definition."""
+    """Render a compact schema signature for a single tool definition."""
     fn = cast(_DICT_STR_ANY, tool.get("function", tool))
     params = cast(_DICT_STR_ANY, fn.get("parameters", {}))
     props = cast(_DICT_STR_ANY, params.get("properties", {}))
     req_raw: Any = params.get("required", [])
-    req_list: list[Any] = []
-    if isinstance(req_raw, list):
-        req_list = cast(_LIST_ANY, req_raw)
+    req_set = set(req_raw) if isinstance(req_raw, list) else set()
 
-    lines = [f"- Function: `{fn.get('name', '')}`"]
-    desc = fn.get("description", "")
-    if desc:
-        lines.append(f"  Description: {desc}")
-    if not props:
-        return lines
-
-    lines.append("  Parameters:")
+    arg_sigs: list[str] = []
+    param_notes: list[str] = []
     for p_name, p_spec in props.items():
         spec = cast(_DICT_STR_ANY, p_spec) if isinstance(p_spec, dict) else {}
-        ptype = spec.get("type", "any")
-        pdesc = spec.get("description", "")
-        req_tag = " (required)" if p_name in req_list else ""
-        lines.append(f"    * {p_name} ({ptype}{req_tag}): {pdesc}")
-    return lines
+        opt = "" if p_name in req_set else "?"
+        arg_sigs.append(f"{p_name}{opt}: {_format_param_type(spec)}")
+        pdesc = str(spec.get("description", "")).strip()
+        if pdesc:
+            param_notes.append(f"  - {p_name}: {pdesc}")
+
+    name = str(fn.get("name", ""))
+    desc = str(fn.get("description", "")).strip()
+    sig = f"- {name}({', '.join(arg_sigs)})"
+    if desc:
+        sig += f" — {desc}"
+    return [sig, *param_notes]
 
 
 # muse.ai's web assistant is an agent with its own persona, tools and connectors.
@@ -95,18 +121,49 @@ AGENT_STEP_PREAMBLE = (
 
 # Repeated after the conversation: with a long transcript in between, a rule
 # stated only at the top is easily lost.
-AGENT_STEP_INSTRUCTIONS = "\n".join([
-    "[Next step]",
-    ("Write the agent's next step, following the agent instructions and using any "
-     "function output above. The program, not you, runs the functions."),
-    "- If a function should run next, reply with only one fenced block:",
-    "```json",
-    '{"tool_calls": [{"name": "<function>", "arguments": {<arguments>}}]}',
-    "```",
-    "  Independent calls may share the list. Use only the functions listed above.",
-    ("- Otherwise, reply with only the agent's message to the user, written as the agent, "
-     "without any preamble about this task."),
-])
+def _forced_tool_name(tool_choice: Any) -> str | None:
+    if not isinstance(tool_choice, dict):
+        return None
+    fn_obj = tool_choice.get("function")
+    if isinstance(fn_obj, dict) and fn_obj.get("name"):
+        return str(fn_obj["name"])
+    return str(tool_choice["name"]) if tool_choice.get("name") else None
+
+
+def agent_step_instructions(tool_choice: Any = None) -> str:
+    """Final next-step rule, honoring required/specific ``tool_choice``."""
+    lines = [
+        "[Next step]",
+        ("Write the agent's next step, following the agent instructions and using any "
+         "function output above. The program, not you, runs the functions."),
+    ]
+    forced = _forced_tool_name(tool_choice)
+    if tool_choice == "required" or forced:
+        requirement = (
+            f"You must call `{forced}` next." if forced
+            else "You must call at least one listed function next."
+        )
+        lines.extend([
+            f"- {requirement} Reply with only one fenced block:",
+            "```json",
+            '{"tool_calls": [{"name": "<function>", "arguments": {<arguments>}}]}',
+            "```",
+            "  Independent calls may share the list. Use only the functions listed above.",
+        ])
+    else:
+        lines.extend([
+            "- If a function should run next, reply with only one fenced block:",
+            "```json",
+            '{"tool_calls": [{"name": "<function>", "arguments": {<arguments>}}]}',
+            "```",
+            "  Independent calls may share the list. Use only the functions listed above.",
+            ("- Otherwise, reply with only the agent's message to the user, written as the agent, "
+             "without any preamble about this task."),
+        ])
+    return "\n".join(lines)
+
+
+AGENT_STEP_INSTRUCTIONS = agent_step_instructions()
 
 
 def format_tools_prompt(tools: list[dict[str, Any]]) -> str:
@@ -273,27 +330,35 @@ def _xml_blocks(text: str) -> list[tuple[int, int]]:
 
 
 def _json_code_blocks(text: str) -> list[tuple[int, int]]:
-    """Non-overlapping spans of ```json … ``` blocks whose body is JSON.
+    """Non-overlapping spans of fenced blocks (``` or longer) whose body is JSON.
 
-    Deterministic linear scan (``str.find``) — no lazy/overlapping quantifiers.
+    Variable-length fences matter when a JSON string argument itself contains
+    a triple-backtick code block: the page renderer then uses a longer fence.
     """
     spans: list[tuple[int, int]] = []
     pos = 0
     while True:
-        start = text.find(_FENCE, pos)
-        if start < 0:
+        match = _FENCE_OPEN_RE.search(text, pos)
+        if not match:
             break
-        body_start = start + len(_FENCE)
-        if text.startswith("json", body_start):
-            tag_end = body_start + len("json")
-            if tag_end >= len(text) or text[tag_end].isspace():
-                body_start = tag_end
-        end = text.find(_FENCE, body_start)
+        fence = match.group(1)
+        body_start = match.end()
+        close_pos = body_start
+        end = -1
+        while True:
+            idx = text.find(fence, close_pos)
+            if idx < 0:
+                break
+            after = idx + len(fence)
+            if (idx == 0 or text[idx - 1] != "`") and (after >= len(text) or text[after] != "`"):
+                end = idx
+                break
+            close_pos = idx + 1
         if end < 0:
             break
-        if text[body_start:end].strip().startswith("{"):
-            spans.append((start, end + len(_FENCE)))
-        pos = end + len(_FENCE)
+        if text[body_start:end].strip().startswith(("{", "[")):
+            spans.append((match.start(), end + len(fence)))
+        pos = end + len(fence)
     return spans
 
 
@@ -302,50 +367,64 @@ def _xml_content(text: str, start: int, end: int) -> str:
 
 
 def _fence_content(text: str, start: int, end: int) -> str:
-    inner = text[start + len(_FENCE):end - len(_FENCE)].strip()
-    if inner.startswith("json"):
-        inner = inner[len("json"):].lstrip()
-    return inner
-
-
-def _extract_blocks(
-    locate: Callable[[str], list[tuple[int, int]]],
-    content_at: Callable[[str, int, int], str],
-    text: str,
-    available_tools: list[str] | None,
-) -> tuple[list[dict[str, Any]], str] | None:
-    """Parse every located block; return (calls, remaining) or None."""
-    spans = locate(text)
-    if not spans:
-        return None
-    calls: list[dict[str, Any]] = []
-    remaining_parts: list[str] = []
-    prev = 0
-    for start, end in spans:
-        payload = _safe_json_loads(content_at(text, start, end))
-        if payload is not None:
-            calls.extend(_calls_from_payload(payload, available_tools))
-        remaining_parts.append(_drop_language_label(text[prev:start]))
-        prev = end
-    remaining_parts.append(text[prev:])
-    if not calls:
-        return None
-    return calls, "".join(remaining_parts).strip()
+    match = _FENCE_OPEN_RE.match(text, start)
+    if not match:
+        return ""
+    fence = match.group(1)
+    return text[match.end():end - len(fence)].strip()
 
 
 def _extract_from_blocks(
     text: str, available_tools: list[str] | None,
 ) -> tuple[list[dict[str, Any]] | None, str | None] | None:
-    """Parse XML <tool_call> and markdown JSON blocks; return (calls, remaining) or None."""
-    for locate, content_at in (
-        (_xml_blocks, _xml_content),
-        (_json_code_blocks, _fence_content),
-    ):
-        found = _extract_blocks(locate, content_at, text, available_tools)
-        if found is not None:
-            calls, remaining = found
-            return calls, remaining or None
-    return None
+    """Parse fenced-JSON and XML tool-call blocks in textual order.
+
+    Fenced JSON is the instructed format and XML is a fallback, but a reply
+    occasionally contains both; extracting only one would leak the other as
+    assistant content next to the structured calls. Invalid XML blocks are
+    dropped when a valid call exists, while unparsed JSON fences are kept as
+    content (they may be an example the model meant to show).
+    """
+    located = [
+        (start, end, True) for start, end in _json_code_blocks(text)
+    ] + [
+        (start, end, False) for start, end in _xml_blocks(text)
+    ]
+    if not located:
+        return None
+    # Earlier span wins; for spans starting together, the longer (outer) wins.
+    located.sort(key=lambda span: (span[0], -(span[1] - span[0])))
+    spans: list[tuple[int, int, bool]] = []
+    for span in located:
+        if spans and span[0] < spans[-1][1]:
+            continue
+        spans.append(span)
+
+    calls: list[dict[str, Any]] = []
+    remaining_parts: list[str] = []
+    prev = 0
+    for start, end, is_fence in spans:
+        content = _fence_content(text, start, end) if is_fence else _xml_content(text, start, end)
+        payload = _safe_json_loads(content)
+        parsed = _calls_from_payload(payload, available_tools) if payload is not None else []
+        if parsed:
+            calls.extend(parsed)
+            prefix = text[prev:start]
+            if is_fence:
+                prefix = _STRAY_LANG_LABEL_RE.sub("", prefix)
+            remaining_parts.append(prefix)
+            prev = end
+        elif not is_fence:
+            remaining_parts.append(text[prev:start])
+            prev = end
+        else:
+            remaining_parts.append(text[prev:end])
+            prev = end
+    remaining_parts.append(text[prev:])
+    if not calls:
+        return None
+    remaining = "".join(remaining_parts).strip()
+    return calls, remaining or None
 
 
 def _bare_json_calls(
