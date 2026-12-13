@@ -1,12 +1,18 @@
 from __future__ import annotations
 
 import json
+from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
 
 from muse2api.core.prompt import flatten_messages
-from muse2api.core.tools import extract_tool_calls, format_tools_prompt
+from muse2api.core.tools import (
+    AGENT_STEP_INSTRUCTIONS,
+    AGENT_STEP_PREAMBLE,
+    extract_tool_calls,
+    format_tools_prompt,
+)
 
 
 def test_format_tools_prompt():
@@ -30,7 +36,7 @@ def test_format_tools_prompt():
     assert "terminal" in prompt
     assert "Execute a shell command" in prompt
     assert "command (string (required))" in prompt
-    assert "<tool_call>" in prompt
+    assert prompt.startswith("[Functions the program can run]")
 
 
 def test_extract_tool_calls_xml():
@@ -193,11 +199,124 @@ def test_flatten_messages_with_tools():
         },
     ]
     flat = flatten_messages(messages, tools=tools)
-    assert "Available Tools" in flat.text
+    assert "[Functions the program can run]" in flat.text
     assert "<tool_call>" in flat.text
     assert "git status" in flat.text
     assert "[Tool Output (terminal)]" in flat.text
     assert "On branch main" in flat.text
+
+
+def test_extract_tool_calls_drops_page_language_label():
+    """The muse.ai page renders the fence language as a header label line."""
+    text = 'json\n\n```\n{"tool_calls": [{"name": "terminal", "arguments": {"command": "ls"}}]}\n```'
+    calls, remaining = extract_tool_calls(text, ["terminal"])
+    assert calls is not None and calls[0]["function"]["name"] == "terminal"
+    assert remaining is None
+
+
+_INLINE_CALL = (
+    '{"tool_calls": [{"name": "terminal", "arguments": {"command": '
+    '"sleep 60; ssh 192.0.2.10 \\"docker exec db psql -c \'SELECT 1;\'\\"", "timeout": 120}}]}'
+)
+
+
+@pytest.mark.parametrize("text", [
+    f"`json {_INLINE_CALL}`",          # one-line ```json {...}``` rendered as inline code
+    f"```json {_INLINE_CALL}```",
+    f"json {_INLINE_CALL}",
+])
+def test_extract_tool_calls_inline_code_fence(text: str):
+    calls, remaining = extract_tool_calls(text, ["terminal"])
+    assert calls is not None and len(calls) == 1
+    args = json.loads(calls[0]["function"]["arguments"])
+    assert args["command"].startswith("sleep 60; ssh 192.0.2.10")
+    assert args["timeout"] == 120
+    assert remaining is None
+
+
+def test_extract_tool_calls_inline_keeps_surrounding_text():
+    calls, remaining = extract_tool_calls(f"Waiting for the worker. `json {_INLINE_CALL}`", ["terminal"])
+    assert calls is not None
+    assert remaining == "Waiting for the worker."
+
+
+def test_braces_in_prose_without_tool_calls_stay_text():
+    text = 'The config looks like {"a": 1} and nothing else.'
+    assert extract_tool_calls(text, ["terminal"]) == (None, text)
+
+
+def test_extract_tool_calls_keeps_real_text_before_block():
+    text = 'Checking now.\njson\n```\n{"name": "terminal", "arguments": {"command": "ls"}}\n```'
+    calls, remaining = extract_tool_calls(text, ["terminal"])
+    assert calls is not None
+    assert remaining == "Checking now."
+
+
+_TERMINAL = [{"type": "function", "function": {"name": "terminal", "description": "Run shell command"}}]
+
+
+def test_tools_prompt_is_framed_in_third_person():
+    """muse.ai's own persona rejects "You are X with tools"; the client's system
+    prompt must be quoted as the agent's instructions, not addressed to muse."""
+    flat = flatten_messages([
+        {"role": "system", "content": "You are Nova, an operations assistant."},
+        {"role": "user", "content": "Run hostname on the server."},
+    ], tools=_TERMINAL)
+    text = flat.text
+    assert text.startswith(AGENT_STEP_PREAMBLE)
+    assert "<system_instructions>" not in text
+    assert "[Agent instructions]\nYou are Nova, an operations assistant." in text
+    assert "[User]\nRun hostname on the server." in text
+    order = [text.index(s) for s in (
+        "[Agent instructions]", "[Functions the program can run]",
+        "[Conversation the program is handling]", "[Next step]")]
+    assert order == sorted(order)
+
+
+def test_tools_prompt_repeats_rule_after_conversation():
+    flat = flatten_messages([{"role": "user", "content": "x" * 5000}], tools=_TERMINAL)
+    tail = flat.text[flat.text.index("x" * 5000) + 5000:]
+    assert tail.strip().startswith("[Next step]")
+    assert '{"tool_calls": [' in tail
+    assert flat.text.endswith(AGENT_STEP_INSTRUCTIONS)
+
+
+def test_tools_prompt_labels_agent_turns():
+    flat = flatten_messages([
+        {"role": "user", "content": "hi"},
+        {"role": "assistant", "content": "hello"},
+        {"role": "user", "content": "again"},
+    ], tools=_TERMINAL)
+    assert "[Agent]\nhello" in flat.text
+    assert "[Assistant]" not in flat.text
+
+
+def test_prompt_without_tools_is_unchanged():
+    flat = flatten_messages([
+        {"role": "system", "content": "be brief"},
+        {"role": "user", "content": "hi"},
+    ])
+    assert flat.text == "<system_instructions>\nbe brief\n</system_instructions>\n\nhi"
+    assert AGENT_STEP_PREAMBLE not in flat.text
+
+
+def test_tool_requests_never_continue_a_thread(
+    client: TestClient, auth: dict[str, str], monkeypatch: pytest.MonkeyPatch,
+):
+    """A continued thread gets only the new user text, losing the framing."""
+    seen: list[Any] = []
+
+    async def mock_stream(account, req):
+        seen.append(req)
+        yield "done"
+
+    monkeypatch.setattr(getattr(client.app, "state").services.gateway.driver, "chat_stream", mock_stream)
+    msgs = [{"role": "user", "content": "hi"}]
+    client.post("/v1/chat/completions", headers=auth,
+                json={"messages": msgs, "user": "u1", "tools": _TERMINAL})
+    client.post("/v1/chat/completions", headers=auth, json={"messages": msgs, "user": "u1"})
+    assert seen[0].conversation_hint is None
+    assert seen[1].conversation_hint is not None
 
 
 def test_api_tool_calling_non_stream(client: TestClient, auth: dict[str, str], monkeypatch: pytest.MonkeyPatch):
@@ -230,3 +349,35 @@ def test_api_tool_calling_stream(client: TestClient, auth: dict[str, str], monke
     chunks = [json.loads(x) for x in lines[:-1]]
     assert any(c["choices"] and c["choices"][0]["finish_reason"] == "tool_calls" for c in chunks)
     assert any(c["choices"] and "tool_calls" in c["choices"][0]["delta"] for c in chunks)
+
+
+DISPATCH_TOOLS = ["terminal", "tool_search", "tool_describe", "tool_call"]
+
+
+def test_unlisted_function_goes_through_dispatcher():
+    text = 'json\n\n```\n{"tool_calls": [{"name": "cronjob_manage", "arguments": {"action": "list"}}]}\n```'
+    calls, remaining = extract_tool_calls(text, DISPATCH_TOOLS)
+    assert remaining is None
+    assert calls is not None and len(calls) == 1
+    assert calls[0]["function"]["name"] == "tool_call"
+    assert json.loads(calls[0]["function"]["arguments"]) == {
+        "calls": [{"name": "cronjob_manage", "arguments": {"action": "list"}}],
+    }
+
+
+def test_listed_and_unlisted_functions_mixed():
+    text = '```json\n{"tool_calls": [{"name": "terminal", "arguments": {"command": "ls"}}, ' \
+           '{"name": "cronjob_manage", "arguments": {}}, {"name": "todo", "arguments": {"a": 1}}]}\n```'
+    calls, _ = extract_tool_calls(text, DISPATCH_TOOLS)
+    assert calls is not None
+    assert [c["function"]["name"] for c in calls] == ["terminal", "tool_call"]
+    assert [c["name"] for c in json.loads(calls[1]["function"]["arguments"])["calls"]] == [
+        "cronjob_manage", "todo",
+    ]
+
+
+def test_unlisted_function_without_dispatcher_stays_text():
+    text = '```json\n{"tool_calls": [{"name": "cronjob_manage", "arguments": {}}]}\n```'
+    calls, remaining = extract_tool_calls(text, ["terminal"])
+    assert calls is None
+    assert remaining == text
