@@ -166,8 +166,33 @@ If `MUSE2API_API_KEY` is not set, a key is generated on first start and saved to
 
 ### Docker
 
+Multi-architecture images are published to GitHub Container Registry whenever an upstream Git tag is created:
+
+- `ghcr.io/www222fff/muse2api:<tag>` preserves the exact Git tag (for example, `:1.0`).
+- `ghcr.io/www222fff/muse2api:latest` points to the highest stable numeric tag.
+- Images support `linux/amd64` and `linux/arm64`. Pre-release tags are published under their exact tag but do not move `:latest`.
+
+For anonymous pulls, the GHCR package must be set to **Public** in the package settings. Private packages require `docker login ghcr.io`.
+
 ```bash
 cp .env.example .env
+docker pull ghcr.io/www222fff/muse2api:latest
+docker run -d \
+  --name muse2api \
+  --restart unless-stopped \
+  --env-file .env \
+  -e MUSE2API_HOST=0.0.0.0 \
+  -p 18610:18610 \
+  --shm-size=1gb \
+  -v muse2api-data:/app/data \
+  ghcr.io/www222fff/muse2api:latest
+```
+
+To pin a specific release, replace `:latest` with its exact upstream tag, for example `ghcr.io/www222fff/muse2api:1.0`. The named volume keeps accounts, API keys and generated media across container replacements.
+
+To build from source instead:
+
+```bash
 docker compose up -d --build
 ```
 
