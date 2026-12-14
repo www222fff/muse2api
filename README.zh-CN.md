@@ -166,8 +166,33 @@ python -m muse2api        # 默认监听 http://127.0.0.1:18610
 
 ### Docker
 
+每次上游创建新的 Git tag 时，都会自动将多架构镜像发布到 GitHub Container Registry：
+
+- `ghcr.io/www222fff/muse2api:<tag>` 使用与 Git tag 完全一致的镜像标签（例如 `:1.0`）。
+- `ghcr.io/www222fff/muse2api:latest` 始终指向版本号最高的稳定数字标签。
+- 镜像支持 `linux/amd64` 和 `linux/arm64`。预发布版本也会按原始 tag 发布，但不会更新 `:latest`。
+
+如需匿名拉取，必须在 GHCR package 设置中将镜像包设为 **Public**。私有镜像包需要先执行 `docker login ghcr.io`。
+
 ```bash
 cp .env.example .env
+docker pull ghcr.io/www222fff/muse2api:latest
+docker run -d \
+  --name muse2api \
+  --restart unless-stopped \
+  --env-file .env \
+  -e MUSE2API_HOST=0.0.0.0 \
+  -p 18610:18610 \
+  --shm-size=1gb \
+  -v muse2api-data:/app/data \
+  ghcr.io/www222fff/muse2api:latest
+```
+
+如需固定使用某个版本，请将 `:latest` 替换为对应的上游 Git tag，例如 `ghcr.io/www222fff/muse2api:1.0`。命名 volume 会在替换容器时保留账号、API key 和生成的媒体文件。
+
+如需从源码构建：
+
+```bash
 docker compose up -d --build
 ```
 
