@@ -344,7 +344,11 @@ class ChromiumProcess:
                          "--disable-features=IsolateOrigins,site-per-process"]
         if self.headless:
             args[1:1] = ["--headless=new", "--disable-gpu"]
-        if hasattr(os, "geteuid") and os.geteuid() == 0:
+        # Root never gets a sandbox; a non-root container user additionally needs
+        # MUSE2API_CHROMIUM_NO_SANDBOX=1 when the image lacks the setuid
+        # chromium-sandbox helper (Debian's plain `chromium` package does).
+        if (hasattr(os, "geteuid") and os.geteuid() == 0) or os.environ.get(
+                "MUSE2API_CHROMIUM_NO_SANDBOX", "").strip().lower() in ("1", "true", "yes"):
             args.insert(1, "--no-sandbox")
         return args
 
