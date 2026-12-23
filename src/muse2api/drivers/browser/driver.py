@@ -71,7 +71,7 @@ def _prompt_debug(message: str) -> None:
 
 POLL_INTERVAL = 0.15
 STABLE_POLLS_DONE = 4
-STABLE_POLLS_FORCE = 40
+STABLE_POLLS_FORCE = 200
 # Past this many assistant bubbles the page gets slow and a new thread is cheaper.
 HOT_BUBBLE_LIMIT = 16
 # A new thread often shows "Connecting..." for 10-30s and then answers normally.
@@ -600,16 +600,25 @@ class BrowserDriver(MuseDriver):
 
     # ------------------------------------------------------------ input
     async def _attach(self, tab: Tab, images: list[InputImage]) -> None:
+        large_upload = False
         for idx, img in enumerate(images):
-            ext = img.mime.split("/")[-1].replace("jpeg", "jpg")
+            if img.filename:
+                fname = img.filename
+            else:
+                ext = img.mime.split("/")[-1].replace("jpeg", "jpg").replace("plain", "txt")
+                fname = f"input_{idx}.{ext}"
+            if len(img.data) >= 200_000:
+                large_upload = True
+                log.info("attaching overflow/large file %s (%d bytes, %s)",
+                         fname, len(img.data), img.mime)
             res: dict[str, Any] | None = await tab.session.evaluate(
-                dom.attach_file(base64.b64encode(img.data).decode(), img.mime, f"input_{idx}.{ext}"),
+                dom.attach_file(base64.b64encode(img.data).decode(), img.mime, fname),
             )
             if not (res or {}).get("ok"):
-                message = f"failed to attach image: {(res or {}).get('err')}"
+                message = f"failed to attach file '{fname}': {(res or {}).get('err')}"
                 raise UpstreamError(message)
         if images:
-            await asyncio.sleep(1.0)
+            await asyncio.sleep(2.5 if large_upload else 1.0)
 
     async def _send(self, tab: Tab, prompt: str) -> None:
         res: dict[str, Any] | None = await tab.session.evaluate(dom.fill_input(prompt))
@@ -896,9 +905,9 @@ class BrowserDriver(MuseDriver):
             message = "the page went back to the previous thread; its reply was discarded"
             raise UpstreamError(message)
 
-    async def _poll_reply(self, tab: Tab, base: dict[str, Any],
-                          req: ChatRequest) -> AsyncIterator[str]:
-        """Yield each new reply snapshot until the reply is finished.
+    async def _poll_reply_bubbles(self, tab: Tab, base: dict[str, Any],
+                                  req: ChatRequest) -> AsyncIterator[tuple[int, str]]:
+        """Yield ``(agent_count, text)`` for each new reply snapshot until finished.
 
         Ends without a final yield when the request is cancelled; raises
         ``UpstreamTimeout`` on timeouts and a stalled page. The caller owns
@@ -906,7 +915,7 @@ class BrowserDriver(MuseDriver):
         """
         base_count = base.get("agentCount", 0)
         started = time.monotonic()
-        last: str | None = None
+        last: tuple[int, str] | None = None
         stable, got_first = 0, False
         while True:
             if req.cancel and req.cancel.is_set():
@@ -918,44 +927,72 @@ class BrowserDriver(MuseDriver):
             if st.get("approval"):
                 await self._deny_approvals(tab)
                 continue
+            count = int(st.get("agentCount", 0) or 0)
             text = st.get("lastText", "")
             # Only a NEW bubble counts: a text change in an existing bubble
             # is the previous reply still rendering, never this request's.
-            is_new = st.get("agentCount", 0) > base_count
+            is_new = count > base_count
             if is_new and not got_first:
                 await self._reject_previous_thread(tab, base)
             if not is_new or not text:
                 self._raise_if_stalled(elapsed, st)
                 continue
             got_first = True
-            if text != last:
-                last, stable = text, 0
-                yield text
+            snap = (count, text)
+            if snap != last:
+                last, stable = snap, 0
+                yield snap
                 continue
             stable += 1
             if self._stream_settled(st, stable):
                 _prompt_debug(
-                    f"reply done agent_count={st.get('agentCount')} "
-                    f"bubble_index={(st.get('agentCount') or 1) - 1} "
+                    f"reply done agent_count={count} "
+                    f"bubble_index={max(0, count - 1)} "
                     f"final_len={len(text)}")
                 _prompt_debug(
                     f"final bubble html>>>{(st.get('lastHtml') or '')[:4000]}<<<")
                 return
 
+    async def _poll_reply(self, tab: Tab, base: dict[str, Any],
+                          req: ChatRequest) -> AsyncIterator[str]:
+        """Yield each new reply text snapshot until the reply is finished."""
+        async for _count, text in self._poll_reply_bubbles(tab, base, req):
+            yield text
+
     async def chat_stream(self, account: Account, req: ChatRequest) -> AsyncIterator[str]:
         _prompt_debug(f"request mode=stream model={req.model} hint={req.conversation_hint!r}")
         tab, base = await self._begin_chat(account, req)
         deltas = SnapshotDeltas()
+        active_idx: int | None = None
         final = ""
+        bubble_emitted = False
+        need_sep = False
         finished = False
         try:
-            async for text in self._poll_reply(tab, base, req):
+            async for b_idx, text in self._poll_reply_bubbles(tab, base, req):
+                if active_idx is not None and b_idx != active_idx:
+                    # Muse moved to a follow-up assistant bubble (e.g. after a
+                    # VM tool step inspecting an attached file): flush any
+                    # remaining suffix of the previous bubble if already sent,
+                    # then start fresh deltas for the new bubble.
+                    if bubble_emitted:
+                        tail = deltas.finish(final)
+                        if tail:
+                            yield tail
+                        need_sep = True
+                    deltas = SnapshotDeltas()
+                    bubble_emitted = False
+                active_idx = b_idx
                 final = text
                 delta = deltas.feed(text)
                 if delta:
+                    if need_sep:
+                        yield "\n\n"
+                        need_sep = False
+                    bubble_emitted = True
                     yield delta
             finished = not (req.cancel and req.cancel.is_set())
-            if finished:
+            if finished and final:
                 tail = deltas.finish(final)
                 if tail is None:
                     # The page replaced text the client already received; an
@@ -964,6 +1001,9 @@ class BrowserDriver(MuseDriver):
                                 "on %s; keeping the streamed prefix",
                                 tab.thread_url or "new thread")
                 elif tail:
+                    if need_sep:
+                        yield "\n\n"
+                        need_sep = False
                     yield tail
         except CDPError as exc:
             await self._close_tab(tab)
@@ -979,7 +1019,7 @@ class BrowserDriver(MuseDriver):
         final = ""
         finished = False
         try:
-            async for text in self._poll_reply(tab, base, req):
+            async for _b_idx, text in self._poll_reply_bubbles(tab, base, req):
                 final = text
             finished = not (req.cancel and req.cancel.is_set())
         except CDPError as exc:

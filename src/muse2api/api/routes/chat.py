@@ -26,8 +26,9 @@ log = logging.getLogger(__name__)
 router = APIRouter(tags=["chat"], dependencies=[Depends(require_api_key)])
 
 
-def _approx_tokens(text: str) -> int:
-    return max(1, len(text) // 4)
+def _approx_tokens(text_or_chars: str | int) -> int:
+    n = text_or_chars if isinstance(text_or_chars, int) else len(text_or_chars)
+    return max(1, n // 4)
 
 
 def _sse(payload: dict[str, Any] | str) -> bytes:
@@ -48,6 +49,10 @@ async def _build_chat_request(request: Request, body: ChatCompletionRequest,
                               ) -> tuple[ChatRequest, asyncio.Event]:
     """Assemble the upstream ChatRequest from the flattened message payload."""
     images = [InputImage(*(await load_image_ref(ref))) for ref in flat.images]
+    images.extend(
+        InputImage(data=att.text.encode("utf-8"), mime="text/plain", filename=att.filename)
+        for att in flat.attachments
+    )
     cancel = asyncio.Event()
     req = ChatRequest(
         prompt=flat.text,
@@ -55,10 +60,10 @@ async def _build_chat_request(request: Request, body: ChatCompletionRequest,
         images=images,
         timeout=svc.settings.chat_timeout,
         first_token_timeout=svc.settings.first_token_timeout,
-        # Requests with tools are never continued on an existing thread: a
-        # follow-up sends only the new user text, which would drop both the
-        # agent-step framing and any function output in between.
-        conversation_hint=None if tools else conversation_key(request, body.user),
+        # Requests with tools or overflow attachments are never continued on an
+        # existing thread: a follow-up sends only the new user text, which would
+        # drop agent-step framing, tool outputs, or attached history context.
+        conversation_hint=None if (tools or flat.attachments) else conversation_key(request, body.user),
         turns=message_turns([m.model_dump() for m in body.messages]),
         cancel=cancel,
     )
@@ -66,7 +71,7 @@ async def _build_chat_request(request: Request, body: ChatCompletionRequest,
 
 
 def _completion_payload(ids: _CompletionIds, text: str,
-                        prompt_text: str) -> dict[str, Any]:
+                        prompt_text: str | int) -> dict[str, Any]:
     """Assemble the non-streaming chat completion response."""
     return {
         "id": ids.completion_id,
@@ -79,7 +84,7 @@ def _completion_payload(ids: _CompletionIds, text: str,
     }
 
 
-def _usage(prompt_text: str, completion_text: str) -> dict[str, Any]:
+def _usage(prompt_text: str | int, completion_text: str) -> dict[str, Any]:
     pt = _approx_tokens(prompt_text)
     ct = _approx_tokens(completion_text)
     return {"prompt_tokens": pt, "completion_tokens": ct, "total_tokens": pt + ct}
@@ -87,7 +92,7 @@ def _usage(prompt_text: str, completion_text: str) -> dict[str, Any]:
 
 def _tool_calls_payload(ids: _CompletionIds, text: str,
                         tool_calls: list[dict[str, Any]],
-                        prompt_text: str) -> dict[str, Any]:
+                        prompt_text: str | int) -> dict[str, Any]:
     """Assemble a non-streaming completion that ends in tool calls."""
     return {
         "id": ids.completion_id,
@@ -153,7 +158,7 @@ def _tool_calls_finish(completion_id: str, created: int, model_name: str) -> byt
 
 
 def _usage_chunk(completion_id: str, created: int, model_name: str,
-                 prompt_text: str, completion_text: str) -> bytes:
+                 prompt_text: str | int, completion_text: str) -> bytes:
     return _sse({
         "id": completion_id,
         "object": "chat.completion.chunk",
@@ -237,8 +242,8 @@ def _non_streaming(text: str, body: ChatCompletionRequest,
             text, _available_tool_names(tools), user_query=user_q,
         )
         if tool_calls:
-            return _tool_calls_payload(ids, remaining or "", tool_calls, flat.text)
-    return _completion_payload(ids, text, flat.text)
+            return _tool_calls_payload(ids, remaining or "", tool_calls, flat.total_chars)
+    return _completion_payload(ids, text, flat.total_chars)
 
 
 @router.post("/v1/chat/completions", response_model=None)
@@ -256,8 +261,10 @@ async def chat_completions(body: ChatCompletionRequest, request: Request,
         [m.model_dump() for m in body.messages],
         tools=tools,
         tool_choice=body.tool_choice,
+        overflow_threshold_chars=svc.settings.overflow_threshold_chars,
+        overflow_keep_recent_chars=svc.settings.overflow_keep_recent_chars,
     )
-    if not flat.text and not flat.images:
+    if not flat.text and not flat.images and not flat.attachments:
         message = "messages contain no text or images"
         raise InvalidRequest(message)
 
@@ -326,7 +333,7 @@ async def _stream_tools(stream: AsyncIterator[str], ctx: _StreamCtx,
         yield _sse(_chunk(ctx.ids, {}, "stop"))
     if (ctx.body.stream_options or {}).get("include_usage"):
         yield _usage_chunk(ctx.ids.completion_id, ctx.ids.created, ctx.ids.model_name,
-                           ctx.flat.text, produced)
+                           ctx.flat.total_chars, produced)
 
 
 async def _stream_plain(stream: AsyncIterator[str], ctx: _StreamCtx,
@@ -340,7 +347,7 @@ async def _stream_plain(stream: AsyncIterator[str], ctx: _StreamCtx,
     yield _sse(_chunk(ctx.ids, {}, "stop"))
     if (ctx.body.stream_options or {}).get("include_usage"):
         yield _usage_chunk(ctx.ids.completion_id, ctx.ids.created, ctx.ids.model_name,
-                           ctx.flat.text, produced)
+                           ctx.flat.total_chars, produced)
 
 
 async def _stream_events(stream: AsyncIterator[str], ctx: _StreamCtx,

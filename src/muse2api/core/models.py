@@ -9,6 +9,10 @@ from ..errors import InvalidRequest
 
 ModelKind = Literal["chat", "image", "video"]
 
+CHAT_CONTEXT_WINDOW_INLINE = 150_000
+CHAT_CONTEXT_WINDOW_OVERFLOW = 1_000_000
+CHAT_MAX_OUTPUT_TOKENS = 32_000
+
 
 @dataclass(frozen=True)
 class ModelSpec:

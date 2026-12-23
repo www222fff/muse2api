@@ -31,6 +31,16 @@ def q(value: str) -> str:
     return json.dumps(value)
 
 
+# Exclude right-aligned user message groups (.ms-auto) and composer elements
+# (form): while a large attachment is uploading, muse.ai renders the user's
+# file card as a <div> with ``hatch-agent-bubble-bg`` before turning it into a
+# <button>, which would otherwise be mistaken for an assistant reply.
+_AGENT_BUBBLES_JS = (
+    f"[...document.querySelectorAll({q(AGENT_BUBBLE)})]"
+    ".filter(e => !e.closest('.ms-auto') && !e.closest('form'))"
+)
+
+
 PAGE_STATE = f"""(() => {{
   const body = document.body ? document.body.innerText : '';
   const hydration = document.querySelector('[data-hatch-shell-hydration-state]');
@@ -58,7 +68,7 @@ SOFT_NEW_THREAD = """(() => {
 FRESH_THREAD = f"""(() => {{
   const page = {PAGE_STATE};
   return page.ready && page.path === '/thread/new'
-         && document.querySelectorAll({q(AGENT_BUBBLE)}).length === 0;
+         && ({_AGENT_BUBBLES_JS}).length === 0;
 }})()"""
 
 # Snapshot of the conversation used to detect new output after sending.
@@ -68,7 +78,7 @@ CHAT_STATE = f"""(() => {{
     return (s.overflowY === 'auto' || s.overflowY === 'scroll') && e.scrollHeight > e.clientHeight + 50;
   }});
   scrollers.forEach(e => {{ e.scrollTop = e.scrollHeight; }});
-  const bubbles = [...document.querySelectorAll({q(AGENT_BUBBLE)})];
+  const bubbles = {_AGENT_BUBBLES_JS};
   const last = bubbles.length ? (bubbles[bubbles.length - 1].innerText || '').trim() : '';
   const lastHtml = bubbles.length ? (bubbles[bubbles.length - 1].innerHTML || '') : '';
   const atts = [...document.querySelectorAll({q(ATTACHMENT)})].map(a => {{
@@ -111,7 +121,7 @@ DENY_APPROVALS = f"""(() => {{
 # bubble for every candidate URL (anchor hrefs, media element srcs incl. blob:,
 # and bare URLs in the text) and returns the bubble HTML for diagnostics.
 LAST_BUBBLE_MEDIA = f"""(() => {{
-  const bubbles = [...document.querySelectorAll({q(AGENT_BUBBLE)})];
+  const bubbles = {_AGENT_BUBBLES_JS};
   const b = bubbles.length ? bubbles[bubbles.length - 1] : null;
   if (!b) return {{ links: [], html: '' }};
   const urls = [];

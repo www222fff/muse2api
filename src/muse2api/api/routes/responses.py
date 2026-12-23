@@ -36,8 +36,9 @@ log = logging.getLogger(__name__)
 router = APIRouter(tags=["responses"], dependencies=[Depends(require_api_key)])
 
 
-def _approx_tokens(text: str) -> int:
-    return max(1, len(text) // 4)
+def _approx_tokens(text_or_chars: str | int) -> int:
+    n = text_or_chars if isinstance(text_or_chars, int) else len(text_or_chars)
+    return max(1, n // 4)
 
 
 def _sse(payload: dict[str, Any] | str) -> bytes:
@@ -104,14 +105,14 @@ def _message_item(msg_id: str, text: str) -> dict[str, Any]:
             "content": [{"type": "output_text", "annotations": [], "text": text}]}
 
 
-def _usage(input_text: str, output_text: str) -> dict[str, Any]:
+def _usage(input_text: str | int, output_text: str) -> dict[str, Any]:
     i, o = _approx_tokens(input_text), _approx_tokens(output_text)
     return {"input_tokens": i, "output_tokens": o, "total_tokens": i + o,
             "input_tokens_details": {"cached_tokens": 0},
             "output_tokens_details": {"reasoning_tokens": 0}}
 
 
-def _response_object(ids: _ResponseIds, text: str, input_text: str,
+def _response_object(ids: _ResponseIds, text: str, input_text: str | int,
                      *, status: str = "completed") -> dict[str, Any]:
     return {"id": ids.resp_id, "object": "response", "created_at": ids.created,
             "model": ids.model_name, "status": status,
@@ -166,11 +167,11 @@ async def _response_events(
             for beat in heartbeats:
                 yield beat
         yield _sse({"type": "response.created", "sequence_number": seq,
-                    "response": _response_object(ids, "", ctx.flat.text,
+                    "response": _response_object(ids, "", ctx.flat.total_chars,
                                                  status="in_progress")})
         seq += 1
         yield _sse({"type": "response.in_progress", "sequence_number": seq,
-                    "response": _response_object(ids, "", ctx.flat.text,
+                    "response": _response_object(ids, "", ctx.flat.total_chars,
                                                  status="in_progress")})
         seq += 1
         yield _sse({"type": "response.output_item.added", "sequence_number": seq,
@@ -200,7 +201,7 @@ async def _response_events(
                     "output_index": 0, "item": _message_item(msg_id, produced)})
         seq += 1
         yield _sse({"type": "response.completed", "sequence_number": seq,
-                    "response": _response_object(ids, produced, ctx.flat.text)})
+                    "response": _response_object(ids, produced, ctx.flat.total_chars)})
     except Muse2APIError as exc:
         yield _sse(exc.to_body())
     except Exception:
@@ -224,6 +225,10 @@ async def _build_response_chat(
 ) -> tuple[ChatRequest, asyncio.Event]:
     """Assemble the upstream ChatRequest plus a cancellation event."""
     images = [InputImage(*(await load_image_ref(ref))) for ref in flat.images]
+    images.extend(
+        InputImage(data=att.text.encode("utf-8"), mime="text/plain", filename=att.filename)
+        for att in flat.attachments
+    )
     cancel = asyncio.Event()
     req = ChatRequest(
         prompt=flat.text,
@@ -231,7 +236,7 @@ async def _build_response_chat(
         images=images,
         timeout=svc.settings.chat_timeout,
         first_token_timeout=svc.settings.first_token_timeout,
-        conversation_hint=conversation_key(request, body.user),
+        conversation_hint=None if flat.attachments else conversation_key(request, body.user),
         turns=message_turns(_to_messages(body)),
         cancel=cancel,
     )
@@ -239,7 +244,7 @@ async def _build_response_chat(
 
 
 def _non_streaming_response(text: str, ids: _ResponseIds, flat: FlatPrompt) -> dict[str, Any]:
-    return _response_object(ids, text, flat.text)
+    return _response_object(ids, text, flat.total_chars)
 
 
 @router.post("/v1/responses", response_model=None)
@@ -248,8 +253,12 @@ async def create_response(body: ResponseRequest, request: Request,
     request.state.model = body.model  # logged even if it does not resolve
     spec = resolve_model(body.model, "chat")
     request.state.model = body.model or spec.id
-    flat = flatten_messages(_to_messages(body))
-    if not flat.text and not flat.images:
+    flat = flatten_messages(
+        _to_messages(body),
+        overflow_threshold_chars=svc.settings.overflow_threshold_chars,
+        overflow_keep_recent_chars=svc.settings.overflow_keep_recent_chars,
+    )
+    if not flat.text and not flat.images and not flat.attachments:
         message = "input contains no text or images"
         raise InvalidRequest(message)
 
