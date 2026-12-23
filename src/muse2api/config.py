@@ -103,6 +103,17 @@ class Settings(BaseSettings):
     )
     image_timeout: float = 240.0
     video_timeout: float = 600.0
+    image_fullres: bool = Field(
+        default=True,
+        description="Open the lightbox viewer after an image generation and fetch the original "
+        "(e.g. 3840x2160) instead of the ~500px preview shown in the chat bubble. "
+        "Falls back to the preview when the viewer shows nothing bigger.",
+    )
+    image_fullres_wait: float = Field(
+        default=8.0,
+        description="Seconds to wait for the original to load inside the viewer before "
+        "falling back to the preview.",
+    )
 
     # --- account pool ---
     pool_strategy: PoolStrategyName = "affinity"

@@ -1255,15 +1255,69 @@ class BrowserDriver(MuseDriver):
         return cands[0] if cands and score(cands[0]) > 0 else None
 
     async def _download(self, tab: Tab, att: dict[str, Any], kind: str) -> MediaResult:
-        res: dict[str, Any] = await tab.session.evaluate(dom.fetch_as_base64(att["src"]),
-                                                         await_promise=True, timeout=300)
+        if kind == "image":
+            preview = att
+            full = await self._upgrade_to_fullres(tab, att)
+            if full is not None:
+                res = await self._fetch_media(tab, full["src"])
+                if (res or {}).get("ok"):
+                    return self._media_result(res, full, kind)
+                log.warning("full-res download failed (%s); falling back to the preview",
+                            (res or {}).get("err"))
+                att = preview
+        res = await self._fetch_media(tab, att["src"])
         if not (res or {}).get("ok"):
             message = f"failed to download generated {kind}: {(res or {}).get('err')}"
             raise UpstreamError(message)
+        return self._media_result(res, att, kind)
+
+    async def _fetch_media(self, tab: Tab, src: str) -> dict[str, Any]:
+        res: dict[str, Any] = await tab.session.evaluate(dom.fetch_as_base64(src),
+                                                         await_promise=True, timeout=300)
+        return res or {}
+
+    @staticmethod
+    def _media_result(res: dict[str, Any], att: dict[str, Any], kind: str) -> MediaResult:
         mime = res.get("mime") or ("video/mp4" if kind == "video" else "image/png")
         media_kind = cast(Literal["image", "video"], kind)
         return MediaResult(data=base64.b64decode(res["b64"]), mime=mime, kind=media_kind,
                            width=att.get("w") or None, height=att.get("h") or None)
+
+    _FULLRES_POLL = 0.4
+
+    async def _upgrade_to_fullres(self, tab: Tab, att: dict[str, Any]) -> dict[str, Any] | None:
+        """Replace a preview attachment with the original shown in the lightbox viewer.
+
+        muse.ai renders generated images as ~500px previews in the chat bubble; the
+        full-size file (title e.g. "A red fox ..., 3840x2160") is only loaded when
+        the bubble is clicked. Returns the upgraded attachment dict, or None when
+        disabled, the viewer does not open, or it never shows a larger image — the
+        caller then downloads the preview as before. The viewer is always closed.
+        """
+        if not self.settings.image_fullres:
+            return None
+        preview_w = int(att.get("w") or 0)
+        try:
+            opened = await tab.session.evaluate(dom.OPEN_FULLRES_PREVIEW, timeout=10)
+            if opened != "clicked":
+                return None
+            deadline = time.monotonic() + self.settings.image_fullres_wait
+            best: dict[str, Any] | None = None
+            while time.monotonic() < deadline:
+                await asyncio.sleep(self._FULLRES_POLL)
+                found = await tab.session.evaluate(dom.VIEWER_FULLRES_IMG, timeout=10)
+                if isinstance(found, dict) and found.get("src") and found.get("w", 0) > preview_w:
+                    best = found
+                    break
+            if best is None:
+                return None
+            return {**att, "src": best["src"], "w": int(best["w"]), "h": int(best["h"])}
+        except CDPError as exc:
+            log.warning("full-res upgrade skipped: %s", exc)
+            return None
+        finally:
+            with contextlib.suppress(CDPError):
+                await tab.session.evaluate(dom.CLOSE_FULLRES_VIEWER, timeout=10)
 
     async def _generate(self, account: Account, prompt: str, images: list[InputImage],
                         kind: str, timeout: float, *,
