@@ -193,6 +193,46 @@ def fetch_as_base64(url: str) -> str:
 }})()"""
 
 
+# ---------------------------------------------------------------- full-resolution
+# The chat bubble renders a ~500px preview of a generated image; the original
+# (e.g. 3840x2160) is only loaded inside the lightbox viewer that opens when the
+# bubble is clicked (aria-label "Open generated image ..."). These three scripts
+# open that viewer, read the largest <img> it shows, and close it again.
+OPEN_FULLRES_PREVIEW = """(() => {
+  const btns = [...document.querySelectorAll('button[aria-label^="Open generated image"]')];
+  const b = btns[btns.length - 1];
+  if (!b) return 'missing';
+  b.click();
+  return 'clicked';
+})()"""
+
+# Largest image inside the open lightbox, or null when the dialog is not up yet
+# or only shows the same small preview.
+VIEWER_FULLRES_IMG = """(() => {
+  const dlg = [...document.querySelectorAll('[role=dialog],[aria-modal=true]')]
+    .find(e => e.getClientRects().length > 0 && getComputedStyle(e).visibility !== 'hidden');
+  if (!dlg) return null;
+  let best = null;
+  for (const i of dlg.querySelectorAll('img')) {
+    const w = i.naturalWidth || 0, h = i.naturalHeight || 0;
+    if (w >= 1000 && h >= 1000 * 0.2 && (!best || w * h > best.w * best.h)) {
+      best = {src: i.currentSrc || i.src || '', w, h};
+    }
+  }
+  return best;
+})()"""
+
+CLOSE_FULLRES_VIEWER = """(() => {
+  const dlg = [...document.querySelectorAll('[role=dialog],[aria-modal=true]')]
+    .find(e => e.getClientRects().length > 0);
+  if (!dlg) return 'none';
+  const c = [...dlg.querySelectorAll('button,[role=button]')]
+    .find(b => /^(close|关闭|關閉)$/i.test((b.getAttribute('aria-label') || '').trim()));
+  if (c) { c.click(); return 'closed'; }
+  return 'no-close';
+})()"""
+
+
 # ---------------------------------------------------------------- quota
 # The quota lives in the dock's Settings menu -> Settings -> General -> Usage:
 #   Usage / Free plan / Weekly limit resets on Sep 30 / 1% used /

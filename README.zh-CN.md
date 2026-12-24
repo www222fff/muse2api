@@ -241,6 +241,10 @@ curl http://localhost:18610/v1/images/generations \
   -d '{"prompt":"A cyberpunk street on a rainy night","size":"16:9","response_format":"url"}'
 ```
 
+**分辨率**
+
+muse.ai 把生成图以约 500px 的预览显示在对话里，完整尺寸的文件在点击预览后打开的查看器中。`MUSE2API_IMAGE_FULLRES=true`（默认）时，网关在每次生成后打开该查看器并返回原图——16:9 默认 2048x1152，prompt 里写明尺寸（如 `4K, 3840x2160`）则按要求的出。查看器在 `MUSE2API_IMAGE_FULLRES_WAIT` 秒内没有出现更大的图时，返回预览图。设为 `false` 恢复旧行为。`size` 参数只决定宽高比。
+
 **透明背景**
 
 muse.ai 只返回平面的 RGB 图片，所以 `"background":"transparent"` 会在本地把主体抠出来（BiRefNet + 边缘颜色估计）并返回 RGBA PNG。需要 `pip install -e '.[matting]'`；模型（约 930MB）首次使用时会下载到 `~/.u2net`。CPU 上每张图多花约 30 秒。

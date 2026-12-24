@@ -241,6 +241,10 @@ curl http://localhost:18610/v1/images/generations \
   -d '{"prompt":"A cyberpunk street on a rainy night","size":"16:9","response_format":"url"}'
 ```
 
+**Resolution**
+
+muse.ai renders a generated image in the chat as a ~500px preview and keeps the full-size file behind the click-to-open viewer. With `MUSE2API_IMAGE_FULLRES=true` (default) the gateway opens that viewer after each generation and returns the original instead — 2048x1152 by default for 16:9, or whatever size you ask for in the prompt (`4K, 3840x2160`). If the viewer does not show a larger image within `MUSE2API_IMAGE_FULLRES_WAIT` seconds, the preview is returned instead. Set `MUSE2API_IMAGE_FULLRES=false` to keep the old behaviour. The `size` parameter only selects the aspect ratio.
+
 **Transparent background**
 
 muse.ai only returns flat RGB images, so `"background":"transparent"` cuts the subject out locally (BiRefNet + edge colour estimation) and returns an RGBA PNG. Requires `pip install -e '.[matting]'`; the model (~930MB) is downloaded to `~/.u2net` on first use. Expect ~30s extra per image on CPU.
