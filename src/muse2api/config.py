@@ -93,6 +93,21 @@ class Settings(BaseSettings):
     )
     warm_prompt: str = Field(default="Hi", description="Message that starts a warm thread.")
 
+    # --- chat prompt overflow ---
+    overflow_threshold_chars: int = Field(
+        default=350_000,
+        ge=0,
+        description="Prompt character count above which older turns (or an oversized final turn) "
+        "are offloaded into attached .txt files instead of being stuffed into the muse.ai chat "
+        "input box (which rejects ~700k+ chars). 0 disables.",
+    )
+    overflow_keep_recent_chars: int = Field(
+        default=120_000,
+        ge=0,
+        description="Inline character budget reserved for the newest turns when prompt overflow "
+        "offloads earlier history to conversation_history.txt.",
+    )
+
     # --- timeouts (seconds) ---
     chat_timeout: float = 300.0
     first_token_timeout: float = 75.0
