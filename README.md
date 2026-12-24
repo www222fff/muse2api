@@ -196,6 +196,8 @@ To build from source instead:
 docker compose up -d --build
 ```
 
+The image runs as a non-root user, and Debian's `chromium` package ships no setuid sandbox helper, so Chromium needs `--no-sandbox` there. Set `MUSE2API_CHROMIUM_NO_SANDBOX=1` in `.env` before starting; without it the container restart-loops with `No usable sandbox!` in `data/chromium-output.log`. The browser only ever visits muse.ai and the port is bound to localhost, so the sandbox buys little inside the container.
+
 ### Use a real account (browser driver)
 
 1. Install Chromium or Chrome and set `MUSE2API_DRIVER=browser` in `.env`.

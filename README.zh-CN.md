@@ -196,6 +196,8 @@ docker run -d \
 docker compose up -d --build
 ```
 
+镜像以非 root 用户运行，而 Debian 的 `chromium` 包不带 setuid 沙箱助手，容器内的 Chromium 需要加 `--no-sandbox` 才能启动。启动前在 `.env` 里设置 `MUSE2API_CHROMIUM_NO_SANDBOX=1`；不设的话容器会反复重启，`data/chromium-output.log` 里能看到 `No usable sandbox!`。浏览器只访问 muse.ai，端口也只绑在 localhost，容器内不开沙箱损失很小。
+
 ### 用真实账号（浏览器 driver）
 
 1. 装好 Chromium 或 Chrome，在 `.env` 里设置 `MUSE2API_DRIVER=browser`。
