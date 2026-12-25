@@ -18,6 +18,18 @@
 
 ---
 
+[![muse2api × Mozhenzhen](docs/images/mozhenzhen-en-3x1-muse2api.jpg)](https://mozhenzhen.com/go/muse2api)
+
+**Partner Pick: Stop overpaying for AI — verify models, compare real API & coding plan costs, and find free credits on [Mozhenzhen](https://mozhenzhen.com/go/muse2api) before you pay:**
+
+- **Overpaying for APIs or coding plans? [Price & Plans]** 1,970+ models · 490K+ quotes across 10,900+ relays & 163 regional official plans — see which option actually costs less for your usage.
+- **Worried about fake or nerfed endpoints? [Verification]** 167K+ public fingerprint verification reports, benchmark checks, and real developer reviews to spot model swaps before you pay.
+- **Looking for free developer credits? [Free Tiers]** Daily updated official free tiers, promos, and community relay hubs — backed by an open GitHub dataset.
+- **Query inside Claude Code, Cursor, or your agent? [Zero-Key MCP & OSS Hub]** 15 read-only zero-key MCP tools, Agent Skill, plus 6,700+ AI apps (5,400+ open-source).
+- **100% Free for Users · Mozhenzhen doesn't sell AI services — rankings & checks are strictly data-driven** Check now: [mozhenzhen.com](https://mozhenzhen.com/go/muse2api)
+
+---
+
 ## Contents
 
 - [Overview](#overview)
