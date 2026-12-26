@@ -114,15 +114,19 @@ async def test_download_falls_back_to_preview_when_fullres_fails(driver, fast):
     assert r.data == b"WEBP" and (r.width, r.height) == (498, 280)
 
 
-async def test_video_download_never_opens_the_viewer(driver, fast):
+async def test_video_download_without_a_testid_card_skips_the_viewer(driver, fast):
+    """A video attachment that is already a real <video> element (no poster card)
+    is downloaded as-is; the viewer is not needed."""
     s = _ViewerSession(bigger=True)
     async def evaluate(expr, **_):
         if expr.startswith("(async () => {") and "fetch(" in expr:
             return {"ok": True, "mime": "video/mp4", "b64": base64.b64encode(b"MP4").decode()}
+        if expr == dom.OPEN_VIDEO_VIEWER:
+            return "missing"
         return await _ViewerSession.evaluate(s, expr)
     s.evaluate = evaluate  # type: ignore[method-assign]
     tab = _Tab("a0", "ctx", "t", s)  # type: ignore[arg-type]
-    r = await driver._download(tab, {"src": "blob:v", "kind": "video"}, "video")
+    r = await driver._download(tab, {"src": "blob:v", "kind": "video", "w": 1280, "h": 720}, "video")
     assert r.data == b"MP4"
     assert dom.OPEN_FULLRES_PREVIEW not in s.calls
 
