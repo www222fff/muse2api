@@ -82,11 +82,16 @@ CHAT_STATE = f"""(() => {{
   const last = bubbles.length ? (bubbles[bubbles.length - 1].innerText || '').trim() : '';
   const lastHtml = bubbles.length ? (bubbles[bubbles.length - 1].innerHTML || '') : '';
   const atts = [...document.querySelectorAll({q(ATTACHMENT)})].map(a => {{
+    const tid = a.getAttribute('data-testid') || '';
     const v = a.querySelector('video'), i = a.querySelector('img');
     const m = v || i;
+    // A generated video lands as a poster-only card (testid ends in
+    // "-presentation-video", only an <img> inside): the real <video> is mounted
+    // in the lightbox on click. Classify from the testid, not the element.
+    const kind = /-video$/.test(tid) ? 'video' : (v ? 'video' : (i ? 'image' : 'unknown'));
     return {{
-      tid: a.getAttribute('data-testid') || '',
-      kind: v ? 'video' : (i ? 'image' : 'unknown'),
+      tid,
+      kind,
       src: m ? (m.currentSrc || m.src || '') : '',
       w: m ? (m.videoWidth || m.naturalWidth || 0) : 0,
       h: m ? (m.videoHeight || m.naturalHeight || 0) : 0,
@@ -230,6 +235,32 @@ CLOSE_FULLRES_VIEWER = """(() => {
     .find(b => /^(close|关闭|關閉)$/i.test((b.getAttribute('aria-label') || '').trim()));
   if (c) { c.click(); return 'closed'; }
   return 'no-close';
+})()"""
+
+
+# Generated video: the chat bubble holds a poster-only card whose aria-label is
+# "Open animated video <name>.mp4"; the real <video> is mounted only inside the
+# lightbox that opens on click. Click the last such card.
+OPEN_VIDEO_VIEWER = """(() => {
+  const cards = [...document.querySelectorAll('[data-testid$="-presentation-video"]')]
+    .map(c => [...c.querySelectorAll('*')].find(e => /^Open (animated )?video/i.test(e.getAttribute('aria-label') || '')) || c);
+  const t = cards[cards.length - 1];
+  if (!t) return 'missing';
+  t.click();
+  return 'clicked';
+})()"""
+
+# The <video> inside the open lightbox once it has loaded enough to read its
+# dimensions, or null when the dialog is not up yet / holds no video.
+VIEWER_VIDEO = """(() => {
+  const dlg = [...document.querySelectorAll('[role=dialog],[aria-modal=true]')]
+    .find(e => e.getClientRects().length > 0 && getComputedStyle(e).visibility !== 'hidden');
+  if (!dlg) return null;
+  const v = dlg.querySelector('video');
+  if (!v) return null;
+  const src = v.currentSrc || v.src || '';
+  if (!src || !v.videoWidth) return null;
+  return {src, w: v.videoWidth, h: v.videoHeight};
 })()"""
 
 
