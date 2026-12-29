@@ -80,7 +80,9 @@ async def download_video(task_id: str, request: Request,
         raise NotFound(f"video task '{task_id}' not found")
     request.state.model = task.request.get("model")
     if task.status is TaskStatus.RUNNING or task.status is TaskStatus.QUEUED:
-        raise Conflict(f"video task '{task_id}' is {task.status.value}; poll /v1/videos/{id} until done")
+        raise Conflict(
+            f"video task '{task_id}' is {task.status.value}; poll /v1/videos/{task_id} until done"
+        )
     if task.status is not TaskStatus.SUCCEEDED or not task.result:
         message = (task.error or {}).get("message") or f"video job ended with status={task.status.value!r}"
         raise Conflict(message)

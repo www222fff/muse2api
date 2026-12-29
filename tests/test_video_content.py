@@ -51,6 +51,26 @@ def test_video_content_before_finish_is_not_500(client: TestClient, auth: dict[s
     assert r.status_code in (200, 409), r.text
 
 
+def test_video_content_409_while_running_names_the_task(settings, auth: dict[str, str]):
+    """With a slow driver the 409 branch is actually hit; its message must carry the real task id.
+
+    Guards against an unbraced ``{id}`` in an f-string leaking ``<built-in function id>`` —
+    caught on a real account, invisible to the instant mock above.
+    """
+    from fastapi.testclient import TestClient as _TC
+
+    from muse2api.app import create_app
+    from muse2api.drivers.mock import MockDriver
+
+    app = create_app(settings, MockDriver(delay=0.5))
+    with _TC(app) as slow:
+        task_id = slow.post("/v1/videos", headers=auth, json={"prompt": "waves"}).json()["id"]
+        r = slow.get(f"/v1/videos/{task_id}/content", headers=auth)
+        assert r.status_code == 409, r.text
+        assert task_id in r.text
+        assert "built-in" not in r.text
+
+
 def test_video_content_after_failure_is_409(client: TestClient, auth: dict[str, str], monkeypatch):
     """A failed job has nothing to download; report the job's own error instead of a bare 404."""
     gateway = client.app.state.services.gateway
