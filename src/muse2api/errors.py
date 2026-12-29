@@ -39,6 +39,15 @@ class NotFound(Muse2APIError):
     code = "not_found"
 
 
+class Conflict(Muse2APIError):
+    """The request is valid but the resource is not in a state that allows it (e.g. download
+    before a job finishes)."""
+
+    status_code = 409
+    error_type = "invalid_request_error"
+    code = "conflict"
+
+
 class FeatureNotImplemented(Muse2APIError):
     """Reserved endpoint or driver capability that has not been built yet."""
 

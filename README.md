@@ -304,6 +304,9 @@ curl http://localhost:18610/v1/videos \
 
 # Poll the task; on success, result.url points to the video
 curl http://localhost:18610/v1/videos/task_xxx -H "Authorization: Bearer $KEY"
+
+# Or download the finished file directly (what client.videos.download_content() calls)
+curl -OJ http://localhost:18610/v1/videos/task_xxx/content -H "Authorization: Bearer $KEY"
 ```
 
 **Import an account**
@@ -323,7 +326,7 @@ curl http://localhost:18610/admin/accounts \
 | POST | `/v1/chat/completions` | Chat, streaming and non-streaming |
 | POST | `/v1/images/generations` · GET `/v1/images/generations/{id}` | Text to image (optional `image` references), returns `url` or `b64_json`; `"async": true` returns a task to poll |
 | POST | `/v1/images/edits` | Multipart `image`/`image[]` files + `prompt`, OpenAI-compatible |
-| POST | `/v1/videos` · GET `/v1/videos/{id}` | Create a video task · query a task |
+| POST | `/v1/videos` · GET `/v1/videos/{id}` · GET `/v1/videos/{id}/content` | Create a video task · query a task · download the finished file (409 until it succeeds) |
 | GET | `/v1/media/{name}` | Download generated media |
 | GET/POST/PATCH/DELETE | `/admin/accounts[/{id}]` | Account CRUD |
 | POST | `/admin/accounts/import` | Bulk account import with per-entry error reporting |

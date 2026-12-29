@@ -3,13 +3,14 @@ from __future__ import annotations
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, Request
+from fastapi.responses import FileResponse
 
 from ...core.media import load_image_ref
 from ...core.models import resolve_model
 from ...drivers.base import InputImage, ProgressCallback, VideoRequest
-from ...errors import NotFound
+from ...errors import Conflict, NotFound
 from ...services.container import Services
-from ...services.tasks import Task
+from ...services.tasks import Task, TaskStatus
 from ..deps import get_services, public_base, require_api_key
 from ..schemas import VideoCreateRequest
 
@@ -64,3 +65,25 @@ async def get_video(task_id: str, request: Request,
         raise NotFound(message)
     request.state.model = task.request.get("model")
     return _task_view(task)
+
+
+@router.get("/v1/videos/{task_id}/content")
+async def download_video(task_id: str, request: Request,
+                         svc: Annotated[Services, Depends(get_services)]) -> FileResponse:
+    """Finished file for OpenAI ``client.videos.download_content()`` and Hermes' ``video_gen``.
+
+    Both poll ``/v1/videos/{id}`` and then fetch this path; the file is the one already
+    served under ``result.url`` so the download needs no second copy on disk.
+    """
+    task = svc.tasks.get(task_id)
+    if task is None or task.kind != "video":
+        raise NotFound(f"video task '{task_id}' not found")
+    request.state.model = task.request.get("model")
+    if task.status is TaskStatus.RUNNING or task.status is TaskStatus.QUEUED:
+        raise Conflict(f"video task '{task_id}' is {task.status.value}; poll /v1/videos/{id} until done")
+    if task.status is not TaskStatus.SUCCEEDED or not task.result:
+        message = (task.error or {}).get("message") or f"video job ended with status={task.status.value!r}"
+        raise Conflict(message)
+    name = str(task.result.get("url", "")).rsplit("/", 1)[-1]
+    path = svc.media.path_of(name)
+    return FileResponse(path, media_type=svc.media.mime_of(name))
