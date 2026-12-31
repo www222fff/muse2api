@@ -581,3 +581,24 @@ async def test_browser_set_cookies_host_prefix_uses_url():
     host = by_name["__Host-hatch_one_tap"]  # type: ignore[unsupported-operation]
     assert "domain" not in host  # type: ignore[not-iterable]
     assert host["url"] == "https://muse.ai/" and host["path"] == "/" and host["secure"]  # type: ignore[unsupported-operation]
+
+
+def test_extension_reimport_preserves_dashboard_stats(client: TestClient, admin: dict[str, str]):
+    url = "/admin/accounts"
+    created = client.post(url, headers=admin, json={
+        "label": "main", "enabled": False, "cookies": {"hatch_sess": "old"},
+    }).json()["account"]
+    app: Any = client.app
+    account = app.state.services.pool.get(created["id"])
+    account.success_count, account.fail_count = 42, 7
+    before = client.get(url, headers=admin).json()["data"]
+    response = client.patch(f"{url}/{account.id}", headers=admin, json={
+        "cookies": {"hatch_sess": "fresh", "hatch_native_auth_device": "device"},
+        "cookie_expires": {"hatch_sess": 2000000000},
+    })
+    assert response.status_code == 200
+    after = client.get(url, headers=admin).json()["data"]
+    fields = ("id", "label", "enabled", "created_at", "success_count", "fail_count")
+    assert [[a[k] for k in fields] for a in after] == [[a[k] for k in fields] for a in before]
+    assert account.cookies["hatch_sess"] == "fresh"
+    assert account.cookie_expires == {"hatch_sess": 2000000000}

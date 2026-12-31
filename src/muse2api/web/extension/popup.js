@@ -1,8 +1,8 @@
 /**
  * muse2api Cookie Import — MV3 Chrome extension
  *
- * Reads muse.ai cookies (including httpOnly) via chrome.cookies and POSTs them to
- * POST {base}/admin/accounts  with Authorization: Bearer <admin key>.
+ * Reads muse.ai cookies (including httpOnly) via chrome.cookies and sends them to
+ * {base}/admin/accounts (POST new, PATCH existing by ID) with Authorization: Bearer <admin key>.
  *
  * Cookies are NEVER stored in extension storage; only the gateway URL and key are saved.
  * Host permissions: muse.ai + optional gateway URL (requested at save time).
@@ -23,6 +23,9 @@ const ESSENTIAL = ["hatch_sess", "hatch_native_auth_device"];
 // ---- i18n ----
 const LANG_STRINGS = {
   en: {
+    replaceLogin: "Replace the login for \"{label}\" ({id})? Check that you signed in to the same Muse account. Dashboard statistics will be kept.",
+    duplicateLabel: "Multiple accounts use this label. Give the target a unique label before importing.",
+    cancelled: "Import cancelled.",
     title: "muse2api Cookie Import",
     sub: "Sync the muse.ai login session from this browser to your muse2api gateway in one click.",
     baseLabel: "Gateway URL (BASE URL)",
@@ -31,7 +34,7 @@ const LANG_STRINGS = {
     steps: `<b>Before you start:</b><br>
       1. Logged in to <a href="https://muse.ai/" target="_blank" style="color:#2fbfab">muse.ai</a> in <b>this browser</b>.<br>
       2. Gateway URL and Admin Key filled in (from the muse2api dashboard "Accounts" tab).`,
-    foot: `Reads muse.ai cookies via <code>chrome.cookies</code> and POSTs to your gateway. Nothing sent to third parties. Cookies never stored.`,
+    foot: `Reads muse.ai cookies via <code>chrome.cookies</code> and sends them to your gateway. Nothing sent to third parties. Cookies never stored.`,
     noBase: "Please enter the Gateway URL first.",
     noKey: "Please enter the Admin Key first.",
     reading: "Reading muse.ai cookies\u2026",
@@ -47,6 +50,9 @@ const LANG_STRINGS = {
     unknown: "unknown",
   },
   vi: {
+    replaceLogin: "Thay phiên đăng nhập của \"{label}\" ({id})? Hãy kiểm tra đúng tài khoản Muse. Thống kê sẽ được giữ lại.",
+    duplicateLabel: "Nhiều tài khoản có cùng nhãn. Hãy đặt nhãn riêng cho tài khoản cần cập nhật.",
+    cancelled: "Đã hủy nhập.",
     title: "muse2api Nh\u1eadp Cookie",
     sub: "Nh\u1eadp cookie \u0111\u0103ng nh\u1eadp muse.ai v\u00e0o gateway muse2api ch\u1ec9 b\u1eb1ng m\u1ed9t c\u00fa nh\u1ea5p.",
     baseLabel: "\u0110\u1ecba ch\u1ec9 gateway (BASE URL)",
@@ -71,6 +77,9 @@ const LANG_STRINGS = {
     unknown: "ch\u01b0a bi\u1ebft",
   },
   zh: {
+    replaceLogin: "替换“{label}”（{id}）的登录信息？请确认登录的是同一个 Muse 账号。仪表盘统计将保留。",
+    duplicateLabel: "多个账号使用该标签。请先为目标账号设置唯一标签。",
+    cancelled: "已取消导入。",
     title: "muse2api Cookie \u5bfc\u5165",
     sub: "\u4e00\u952e\u628a muse.ai \u767b\u5f55 Cookie \u5bfc\u5165\u5230\u4f60\u7684 muse2api \u7f51\u5173\u3002",
     baseLabel: "\u7f51\u5173\u5730\u5740\uff08BASE URL\uff09",
@@ -226,13 +235,37 @@ async function run() {
       return;
     }
 
-    const res = await fetch(base + "/admin/accounts", {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "Authorization": "Bearer " + key,
-      },
-      body: JSON.stringify({ label, cookies, cookie_expires: expires }),
+    const url = base + "/admin/accounts";
+    const headers = { "Authorization": "Bearer " + key };
+    const payload = { cookies, cookie_expires: expires };
+    let target = null;
+    // Labels are optional and not unique. Never guess which account to update.
+    if (label) {
+      const list = await fetch(url, { headers });
+      if (!list.ok) {
+        log(list.status === 401 ? s("badKey") :
+          s("httpError", { status: list.status, body: list.statusText }), "bad");
+        return;
+      }
+      const matches = (await list.json()).data.filter((a) => a.label === label);
+      if (matches.length > 1) {
+        log(s("duplicateLabel"), "warn");
+        return;
+      }
+      if (matches.length) {
+        target = matches[0].id;
+        if (!target) throw new Error("Missing account ID");
+        if (!confirm(s("replaceLogin", { label, id: target }))) {
+          log(s("cancelled"), "warn");
+          return;
+        }
+      }
+    }
+
+    const res = await fetch(target ? url + "/" + encodeURIComponent(target) : url, {
+      method: target ? "PATCH" : "POST",
+      headers: { ...headers, "Content-Type": "application/json" },
+      body: JSON.stringify(target ? payload : { label, ...payload }),
     });
 
     const text = await res.text();
