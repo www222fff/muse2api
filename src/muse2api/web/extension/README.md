@@ -34,9 +34,15 @@ permission can access them.
    - **Account label** (optional): a name for the account.
 4. Click **Read and import**.
 
-The extension reads the muse.ai cookies from your browser and posts them to
-`POST {gateway}/admin/accounts`. The response shows the new account ID and
-expiry.
+To refresh an existing account, enter its exact, case-sensitive label.
+Check the account ID in the confirmation prompt before approving. The extension
+updates only cookies and expiry dates via `PATCH /admin/accounts/{id}`, keeping
+the account ID, dashboard counters, request history and enabled setting.
+Cancel to leave the account unchanged. If several accounts share the label,
+give the intended account a unique label first.
+
+A blank or unmatched label creates a new account via `POST /admin/accounts`.
+Use a distinct label for each Muse login.
 
 ## Permissions
 
